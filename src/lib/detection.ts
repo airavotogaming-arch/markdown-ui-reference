@@ -42,7 +42,9 @@ export function riskLevel(score: number): RiskLevel {
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 const sum = (signals: Signal[]) => clamp(signals.reduce((t, s) => t + s.weight, 0));
 
-const TWO_PART_SUFFIXES = new Set(["co.in", "co.uk", "com.au", "org.in", "net.in", "gov.in", "ac.in"]);
+const TWO_PART_SUFFIXES = new Set([
+  "co.in", "co.uk", "com.au", "org.in", "net.in", "gov.in", "ac.in", "bank.in", "fin.in",
+]);
 const RISKY_TLDS = new Set(["xyz", "top", "tk", "ml", "ga", "cf", "gq", "click", "link", "icu", "buzz", "rest", "zip", "mov"]);
 const COMMON_TLDS = new Set([
   "com", "in", "org", "net", "io", "co", "ai", "app", "dev", "info", "biz", "uk", "us", "edu", "gov",

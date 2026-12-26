@@ -39,4 +39,15 @@ describe("evidence", () => {
   it("labels exposure results as demonstration data", () => {
     expect(buildDemoIncidents().filter((i) => i.check.kind === "exposure").every((i) => i.check.demo)).toBe(true);
   });
+
+  it("recognizes official bank.in domains without false brand-misuse warnings", () => {
+    const legit = analyzeUrl("https://onlinesbi.sbi.bank.in/", "personal");
+    expect(legit.evidence).toBe("none");
+    expect(legit.level).toBe("Low");
+    expect(legit.score).toBe(0);
+
+    const spoof = analyzeUrl("https://sbi.fake.bank.in/", "personal");
+    expect(spoof.evidence).toBe("potential");
+    expect(spoof.signals.some((s) => s.label === "Brand name misuse")).toBe(true);
+  });
 });

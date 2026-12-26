@@ -161,7 +161,7 @@ function Index() {
           </PromptInput>
         </div>
         <p className="mt-2 text-center text-[11px] text-muted-foreground">
-          Checks are rule-based and use demo exposure records. No result means nothing was found — not a guarantee of safety.
+          Checks combine rule-based analysis, live DNS, and public breach lookup (private dark-web forums are not scanned directly). No result is not a guarantee of safety.
         </p>
       </div>
     </div>
