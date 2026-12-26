@@ -1,11 +1,53 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ChatRequestBody, ChatStreamLine } from "./chat-protocol";
-import { buildDemoIncidents, type Check, type IncidentStatus, type Mode } from "./detection";
+import { buildDemoIncidents, type Check, type IncidentStatus, type Mode, type RiskLevel } from "./detection";
 
 export type ChatAttachment =
   | { id: string; kind: "image"; name: string; size: number; previewUrl: string }
   | { id: string; kind: "file"; name: string; size: number; mimeType: string; extractedText?: string }
   | { id: string; kind: "location"; label: string; lat: number; lng: number; mapUrl: string };
+
+export type ReportTraceStatus = "prepared" | "copied" | "portal_opened" | "submitted" | "resolved";
+
+export type ReportTraceEvent = {
+  id: string;
+  at: string;
+  label: string;
+  detail?: string;
+};
+
+export type ReportTraceFields = {
+  subject: string;
+  target: string;
+  summary: string;
+  fullReport: string;
+};
+
+export type ReportTrace = {
+  id: string;
+  target: string;
+  riskScore: number;
+  riskLevel: RiskLevel;
+  mode: Mode;
+  status: ReportTraceStatus;
+  attachmentCount: number;
+  attachmentLabels: string[];
+  portalName: string | null;
+  portalUrl: string | null;
+  referenceId: string;
+  notes: string;
+  createdAt: string;
+  updatedAt: string;
+  fields: ReportTraceFields;
+  events: ReportTraceEvent[];
+};
+
+export type ReportTracePatch = Partial<
+  Pick<
+    ReportTrace,
+    "status" | "portalName" | "portalUrl" | "referenceId" | "notes" | "fields"
+  >
+>;
 
 export type ChatMessage = {
   id: string;
@@ -39,6 +81,14 @@ type Store = {
   openPreview: (target: string, check?: Check | null) => void;
   setPreviewOpen: (open: boolean) => void;
   closePreview: () => void;
+  traces: ReportTrace[];
+  activeTraceId: string | null;
+  traceBoxOpen: boolean;
+  upsertTrace: (trace: ReportTrace) => void;
+  logTraceEvent: (traceId: string, label: string, detail?: string, patch?: ReportTracePatch) => void;
+  openTraceBox: (traceId?: string) => void;
+  setTraceBoxOpen: (open: boolean) => void;
+  selectTrace: (traceId: string) => void;
 };
 
 function formatAttachmentSize(bytes: number): string {
@@ -88,6 +138,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewTarget, setPreviewTarget] = useState<string | null>(null);
   const [previewCheck, setPreviewCheck] = useState<Check | null>(null);
+  const [traces, setTraces] = useState<ReportTrace[]>([]);
+  const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
+  const [traceBoxOpen, setTraceBoxOpenState] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
@@ -97,12 +150,74 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!clean) return;
     setPreviewTarget(clean);
     setPreviewCheck(check);
+    setTraceBoxOpenState(false);
     setPreviewOpen(true);
   }, []);
 
   const closePreview = useCallback(() => {
     setPreviewOpen(false);
   }, []);
+
+  const setTraceBoxOpen = useCallback((open: boolean) => {
+    setTraceBoxOpenState(open);
+    if (open) setPreviewOpen(false);
+  }, []);
+
+  const openTraceBox = useCallback((traceId?: string) => {
+    if (traceId) setActiveTraceId(traceId);
+    setPreviewOpen(false);
+    setTraceBoxOpenState(true);
+  }, []);
+
+  const selectTrace = useCallback((traceId: string) => {
+    setActiveTraceId(traceId);
+  }, []);
+
+  const upsertTrace = useCallback((trace: ReportTrace) => {
+    setTraces((prev) => {
+      const idx = prev.findIndex((t) => t.id === trace.id);
+      if (idx === -1) return [trace, ...prev];
+      const next = [...prev];
+      const existing = next[idx];
+      if (!existing) return [trace, ...prev];
+      next[idx] = {
+        ...existing,
+        ...trace,
+        // Preserve existing events, portal, reference ID, and higher status if regenerated
+        portalName: existing.portalName ?? trace.portalName,
+        portalUrl: existing.portalUrl ?? trace.portalUrl,
+        referenceId: existing.referenceId || trace.referenceId,
+        notes: existing.notes || trace.notes,
+        events: [...trace.events, ...existing.events].slice(0, 60),
+      };
+      return next;
+    });
+    setActiveTraceId(trace.id);
+  }, []);
+
+  const logTraceEvent = useCallback(
+    (traceId: string, label: string, detail?: string, patch?: ReportTracePatch) => {
+      const now = `${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`;
+      const event: ReportTraceEvent = {
+        id: crypto.randomUUID(),
+        at: now,
+        label,
+        ...(detail ? { detail } : {}),
+      };
+      setTraces((prev) =>
+        prev.map((t) => {
+          if (t.id !== traceId) return t;
+          return {
+            ...t,
+            ...(patch ?? {}),
+            updatedAt: now,
+            events: [event, ...t.events].slice(0, 60),
+          };
+        }),
+      );
+    },
+    [],
+  );
 
   const patchMessage = useCallback((threadId: string, messageId: string, patch: (m: ChatMessage) => ChatMessage) => {
     setThreads((all) =>
@@ -194,6 +309,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                   setPreviewTarget(previewable.target);
                   setPreviewCheck(previewable);
                   if (typeof window !== "undefined" && window.innerWidth >= 640) {
+                    setTraceBoxOpenState(false);
                     setPreviewOpen(true);
                   }
                 }
@@ -246,8 +362,19 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       previewTarget,
       previewCheck,
       openPreview,
-      setPreviewOpen,
+      setPreviewOpen: (open) => {
+        setPreviewOpen(open);
+        if (open) setTraceBoxOpenState(false);
+      },
       closePreview,
+      traces,
+      activeTraceId,
+      traceBoxOpen,
+      upsertTrace,
+      logTraceEvent,
+      openTraceBox,
+      setTraceBoxOpen,
+      selectTrace,
     }),
     [
       mode,
@@ -262,6 +389,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       previewCheck,
       openPreview,
       closePreview,
+      traces,
+      activeTraceId,
+      traceBoxOpen,
+      upsertTrace,
+      logTraceEvent,
+      openTraceBox,
+      setTraceBoxOpen,
+      selectTrace,
     ],
   );
 

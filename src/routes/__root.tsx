@@ -12,8 +12,9 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
-import { PanelRight } from "lucide-react";
+import { Activity, PanelRight } from "lucide-react";
 import { SitePreviewPanel } from "@/components/site-preview-panel";
+import { TraceBoxPanel } from "@/components/trace-box";
 import { AppSidebar } from "@/components/app-sidebar";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Toaster } from "@/components/ui/sonner";
@@ -142,20 +143,22 @@ function RootComponent() {
 }
 
 function RootLayoutContent() {
-  const { previewOpen } = useChat();
+  const { previewOpen, traceBoxOpen } = useChat();
   const [previewMaximized, setPreviewMaximized] = useState(false);
 
   useEffect(() => {
     if (!previewOpen) setPreviewMaximized(false);
   }, [previewOpen]);
 
+  const sidePanelOpen = previewOpen || traceBoxOpen;
+
   return (
     <div className="flex h-dvh w-full overflow-hidden bg-background font-sans">
       <AppSidebar />
       <main
         className={`relative min-w-0 flex-1 flex-col overflow-hidden ${
-          previewOpen
-            ? previewMaximized
+          sidePanelOpen
+            ? previewMaximized && previewOpen
               ? "hidden"
               : "hidden sm:flex"
             : "flex"
@@ -168,7 +171,10 @@ function RootLayoutContent() {
         <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 px-3">
           <SidebarTrigger aria-label="Toggle menu" />
           <ModeLabel />
-          <PreviewToggle />
+          <div className="ml-auto flex items-center gap-1.5">
+            <TraceBoxToggle />
+            <PreviewToggle />
+          </div>
         </header>
         <div className="relative z-10 flex min-h-0 flex-1 flex-col">
           <Outlet />
@@ -178,6 +184,7 @@ function RootLayoutContent() {
         maximized={previewMaximized}
         onMaximizedChange={setPreviewMaximized}
       />
+      <TraceBoxPanel />
     </div>
   );
 }
@@ -191,6 +198,30 @@ function ModeLabel() {
   );
 }
 
+function TraceBoxToggle() {
+  const { traceBoxOpen, setTraceBoxOpen, traces } = useChat();
+  return (
+    <button
+      type="button"
+      onClick={() => setTraceBoxOpen(!traceBoxOpen)}
+      aria-pressed={traceBoxOpen}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+        traceBoxOpen
+          ? "border-primary/60 bg-primary/15 text-foreground"
+          : "border-border bg-background/50 text-muted-foreground hover:border-primary/50 hover:text-foreground"
+      }`}
+    >
+      <Activity className="size-3.5 text-primary" />
+      <span className="hidden sm:inline">Trace Box</span>
+      {traces.length > 0 && (
+        <span className="rounded-full bg-primary px-1.5 py-0 text-[10px] font-medium leading-4 text-primary-foreground">
+          {traces.length}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function PreviewToggle() {
   const { previewOpen, setPreviewOpen } = useChat();
   return (
@@ -198,7 +229,11 @@ function PreviewToggle() {
       type="button"
       onClick={() => setPreviewOpen(!previewOpen)}
       aria-pressed={previewOpen}
-      className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-background/50 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+        previewOpen
+          ? "border-primary/60 bg-primary/15 text-foreground"
+          : "border-border bg-background/50 text-muted-foreground hover:border-primary/50 hover:text-foreground"
+      }`}
     >
       <PanelRight className="size-3.5 text-primary" />
       <span className="hidden sm:inline">Site Preview</span>

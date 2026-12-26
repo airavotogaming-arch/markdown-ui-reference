@@ -288,6 +288,12 @@ function Index() {
                           checks={m.checks}
                           mode={threadMode}
                           summaryText={m.text}
+                          userText={messages[i - 1]?.role === "user" ? (messages[i - 1]?.text ?? "") : ""}
+                          attachments={
+                            messages[i - 1]?.role === "user"
+                              ? (messages[i - 1]?.attachments ?? [])
+                              : []
+                          }
                         />
                       )}
                       {m.error && <p className="text-sm text-destructive">{m.error}</p>}
