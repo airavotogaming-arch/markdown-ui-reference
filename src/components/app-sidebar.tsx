@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Building2, CircleUserRound, Clock, Info, MessageCircle, Plus, Settings, ShieldAlert, User, Wrench } from "lucide-react";
+import { Activity, Building2, CircleUserRound, Clock, Info, MessageCircle, Plus, Settings, ShieldAlert, User, Wrench } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,7 +9,7 @@ import {
 import { useChat } from "@/lib/chat-store";
 
 export function AppSidebar() {
-  const { mode, setMode, threads, activeThread, openThread, newChat } = useChat();
+  const { mode, setMode, threads, activeThread, openThread, newChat, traces, traceBoxOpen, setTraceBoxOpen } = useChat();
   const { setOpenMobile } = useSidebar();
   const navigate = useNavigate();
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -58,6 +58,23 @@ export function AppSidebar() {
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               ))}
+              <SidebarMenuItem>
+                <SidebarMenuButton
+                  isActive={traceBoxOpen}
+                  onClick={() => {
+                    setTraceBoxOpen(!traceBoxOpen);
+                    setOpenMobile(false);
+                  }}
+                >
+                  <Activity />
+                  <span>Trace Box</span>
+                  {traces.length > 0 && (
+                    <span className="ml-auto rounded-full bg-primary px-1.5 py-0 text-[10px] font-medium leading-4 text-primary-foreground">
+                      {traces.length}
+                    </span>
+                  )}
+                </SidebarMenuButton>
+              </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>

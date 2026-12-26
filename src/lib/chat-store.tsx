@@ -1,10 +1,59 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChatRequestBody, ChatStreamLine } from "./chat-protocol";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { ChatRequestBody, ChatStreamLine, ResponseStyle } from "./chat-protocol";
 import { buildDemoIncidents, type Check, type IncidentStatus, type Mode, type RiskLevel } from "./detection";
 
+export type ReportRegion = "thane" | "india" | "us" | "global";
+
+export type AppPreferences = {
+  defaultRegion: ReportRegion;
+  autoOpenPreview: boolean;
+  autoOpenTraceBox: boolean;
+  autoOcrImages: boolean;
+  defangReports: boolean;
+  includeEvidenceInReports: boolean;
+  responseStyle: ResponseStyle;
+};
+
+export const DEFAULT_PREFERENCES: AppPreferences = {
+  defaultRegion: "thane",
+  autoOpenPreview: true,
+  autoOpenTraceBox: false,
+  autoOcrImages: true,
+  defangReports: false,
+  includeEvidenceInReports: true,
+  responseStyle: "concise",
+};
+
+const PREFS_STORAGE_KEY = "tracevoid.prefs.v1";
+
 export type ChatAttachment =
-  | { id: string; kind: "image"; name: string; size: number; previewUrl: string }
-  | { id: string; kind: "file"; name: string; size: number; mimeType: string; extractedText?: string }
+  | {
+      id: string;
+      kind: "image";
+      name: string;
+      size: number;
+      previewUrl: string;
+      extractedText?: string;
+      extractMethod?: "ocr";
+    }
+  | {
+      id: string;
+      kind: "file";
+      name: string;
+      size: number;
+      mimeType: string;
+      extractedText?: string;
+      extractMethod?: "pdf" | "text";
+    }
   | { id: string; kind: "location"; label: string; lat: number; lng: number; mapUrl: string };
 
 export type ReportTraceStatus = "prepared" | "copied" | "portal_opened" | "submitted" | "resolved";
@@ -89,6 +138,11 @@ type Store = {
   openTraceBox: (traceId?: string) => void;
   setTraceBoxOpen: (open: boolean) => void;
   selectTrace: (traceId: string) => void;
+  preferences: AppPreferences;
+  updatePreferences: (patch: Partial<AppPreferences>) => void;
+  resetPreferences: () => void;
+  clearThreads: () => void;
+  clearTraces: () => void;
 };
 
 function formatAttachmentSize(bytes: number): string {
@@ -102,17 +156,24 @@ function buildPromptWithAttachments(text: string, attachments: ChatAttachment[])
   const notes: string[] = [];
   for (const att of attachments) {
     if (att.kind === "image") {
-      notes.push(
-        `[Attached screenshot image: ${att.name} (${formatAttachmentSize(att.size)}) — note: image pixels are kept locally for the user's record and report; ask the user to paste any URLs, emails, or text shown if they weren't typed above]`,
-      );
-    } else if (att.kind === "file") {
       if (att.extractedText?.trim()) {
         notes.push(
-          `[Attached document: ${att.name} (${formatAttachmentSize(att.size)})]\n${att.extractedText.trim().slice(0, 4000)}`,
+          `[Extracted OCR text from screenshot ${att.name} (${formatAttachmentSize(att.size)})]\n${att.extractedText.trim().slice(0, 4000)}`,
         );
       } else {
         notes.push(
-          `[Attached PDF/document: ${att.name} (${formatAttachmentSize(att.size)}) — kept locally for the user's record and report; remind the user to paste key suspicious text, links, or headers if they want rule-based scoring]`,
+          `[Attached screenshot image: ${att.name} (${formatAttachmentSize(att.size)}) — no readable text could be extracted automatically; ask the user to paste key URLs, emails, or text if needed]`,
+        );
+      }
+    } else if (att.kind === "file") {
+      if (att.extractedText?.trim()) {
+        const label = att.extractMethod === "pdf" ? "Extracted text from PDF" : "Attached document";
+        notes.push(
+          `[${label}: ${att.name} (${formatAttachmentSize(att.size)})]\n${att.extractedText.trim().slice(0, 4500)}`,
+        );
+      } else {
+        notes.push(
+          `[Attached PDF/document: ${att.name} (${formatAttachmentSize(att.size)}) — no selectable text found (may be scanned or encrypted); suggest pasting key text or uploading a screenshot for OCR]`,
         );
       }
     } else if (att.kind === "location") {
@@ -141,9 +202,83 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [traces, setTraces] = useState<ReportTrace[]>([]);
   const [activeTraceId, setActiveTraceId] = useState<string | null>(null);
   const [traceBoxOpen, setTraceBoxOpenState] = useState(false);
+  const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES);
+  const prefsRef = useRef(preferences);
+  prefsRef.current = preferences;
   const abortRef = useRef<AbortController | null>(null);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(PREFS_STORAGE_KEY);
+      if (!saved) return;
+      const parsed = JSON.parse(saved) as Partial<AppPreferences>;
+      setPreferences((prev) => ({
+        ...prev,
+        ...(parsed.defaultRegion === "thane" ||
+        parsed.defaultRegion === "india" ||
+        parsed.defaultRegion === "us" ||
+        parsed.defaultRegion === "global"
+          ? { defaultRegion: parsed.defaultRegion }
+          : {}),
+        ...(typeof parsed.autoOpenPreview === "boolean"
+          ? { autoOpenPreview: parsed.autoOpenPreview }
+          : {}),
+        ...(typeof parsed.autoOpenTraceBox === "boolean"
+          ? { autoOpenTraceBox: parsed.autoOpenTraceBox }
+          : {}),
+        ...(typeof parsed.autoOcrImages === "boolean"
+          ? { autoOcrImages: parsed.autoOcrImages }
+          : {}),
+        ...(typeof parsed.defangReports === "boolean"
+          ? { defangReports: parsed.defangReports }
+          : {}),
+        ...(typeof parsed.includeEvidenceInReports === "boolean"
+          ? { includeEvidenceInReports: parsed.includeEvidenceInReports }
+          : {}),
+        ...(parsed.responseStyle === "concise" || parsed.responseStyle === "detailed"
+          ? { responseStyle: parsed.responseStyle }
+          : {}),
+      }));
+    } catch {
+      // ignore corrupted or unavailable localStorage
+    }
+  }, []);
+
+  const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const resetPreferences = useCallback(() => {
+    setPreferences(DEFAULT_PREFERENCES);
+    try {
+      window.localStorage.removeItem(PREFS_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const clearThreads = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setThreads([]);
+    setActiveId(null);
+    setStatus("ready");
+  }, []);
+
+  const clearTraces = useCallback(() => {
+    setTraces([]);
+    setActiveTraceId(null);
+  }, []);
 
   const openPreview = useCallback((target: string, check: Check | null = null) => {
     const clean = target.trim();
@@ -275,6 +410,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         try {
           const body: ChatRequestBody = {
             mode: threadMode,
+            responseStyle: prefsRef.current.responseStyle,
             messages: history.map((m) => ({
               role: m.role,
               content:
@@ -308,7 +444,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
                 if (previewable) {
                   setPreviewTarget(previewable.target);
                   setPreviewCheck(previewable);
-                  if (typeof window !== "undefined" && window.innerWidth >= 640) {
+                  if (
+                    prefsRef.current.autoOpenPreview &&
+                    typeof window !== "undefined" &&
+                    window.innerWidth >= 640
+                  ) {
                     setTraceBoxOpenState(false);
                     setPreviewOpen(true);
                   }
@@ -375,6 +515,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       openTraceBox,
       setTraceBoxOpen,
       selectTrace,
+      preferences,
+      updatePreferences,
+      resetPreferences,
+      clearThreads,
+      clearTraces,
     }),
     [
       mode,
@@ -397,6 +542,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       openTraceBox,
       setTraceBoxOpen,
       selectTrace,
+      preferences,
+      updatePreferences,
+      resetPreferences,
+      clearThreads,
+      clearTraces,
     ],
   );
 

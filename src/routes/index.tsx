@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { Conversation, ConversationContent, ConversationScrollButton } from "@/components/ai-elements/conversation";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { PromptInput, PromptInputFooter, PromptInputSubmit, PromptInputTextarea, PromptInputTools } from "@/components/ai-elements/prompt-input";
-import { BrandMark } from "@/components/brand-mark";
+import { TraceVoidLogo3D } from "@/components/tracevoid-logo-3d";
 import { CheckCard } from "@/components/check-card";
 import { CheckingIndicator } from "@/components/checking-indicator";
 import { IncidentReportCard } from "@/components/incident-report-card";
@@ -237,8 +237,8 @@ function Index() {
     <div className="flex min-h-0 flex-1 flex-col">
       {messages.length === 0 ? (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-6">
-          <BrandMark className="size-14 drop-shadow-[0_0_24px_var(--primary-glow)]" />
-          <p className="mt-8 text-xl text-muted-foreground sm:text-2xl">Welcome to TraceVoid</p>
+          <TraceVoidLogo3D size={172} />
+          <p className="mt-4 text-xl text-muted-foreground sm:text-2xl">Welcome to TraceVoid</p>
           <h1 className="mt-2 text-center text-3xl font-normal tracking-tight sm:text-5xl">
             {mode === "business" ? "How Can I Protect Your Company?" : "How Can I Protect You?"}
           </h1>

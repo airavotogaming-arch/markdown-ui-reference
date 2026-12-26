@@ -1,25 +1,34 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import {
   Check,
   Copy,
   Eye,
   EyeOff,
+  FileSearch,
+  Globe,
   KeyRound,
   Link2Off,
   Loader2,
   MailSearch,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
+  Upload,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { toast } from "sonner";
 import { PageShell } from "@/components/page-shell";
+import { RiskBadge } from "@/components/risk";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useChat } from "@/lib/chat-store";
+import { extractFileContent, type ExtractedFileResult } from "@/lib/file-extract";
+import type { SitePreviewData } from "@/lib/preview-protocol";
 import {
   analyzeEmailHeaders,
   checkPasswordPwned,
@@ -41,13 +50,13 @@ export const Route = createFileRoute("/tools")({
       {
         name: "description",
         content:
-          "Privacy-safe password breach check, strong password generator, email header analyzer, and URL defanger.",
+          "Live site DNS/TLS scan, PDF & screenshot text reader, HIBP password leak check, strong password generator, email header analyzer, and URL defanger.",
       },
       { property: "og:title", content: "Security Tools — TraceVoid" },
       {
         property: "og:description",
         content:
-          "Privacy-safe password breach check, strong password generator, email header analyzer, and URL defanger.",
+          "Live site DNS/TLS scan, PDF & screenshot text reader, HIBP password leak check, strong password generator, email header analyzer, and URL defanger.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -64,7 +73,7 @@ function useCopyButton() {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
     } catch {
-      // clipboard unavailable
+      toast.error("Clipboard unavailable in this browser.");
     }
   };
   return { copiedKey, copy };
@@ -74,24 +83,36 @@ function SecurityToolsPage() {
   return (
     <PageShell
       title="Security Tools"
-      intro="Quick privacy-safe utilities for checking password leaks, generating strong passwords, inspecting email headers, and defanging suspicious links."
+      intro="Real live checks and local privacy-safe utilities. Nothing is stored and raw passwords never leave your browser."
     >
-      <Tabs defaultValue="password" className="w-full space-y-4">
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl border border-border bg-card/60 p-1 sm:grid-cols-4">
+      <Tabs defaultValue="site" className="w-full space-y-4">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl border border-border bg-card/60 p-1 sm:grid-cols-3 lg:grid-cols-6">
+          <TabsTrigger value="site" className="gap-1.5 text-xs">
+            <Globe className="size-3.5" /> Live Scan
+          </TabsTrigger>
+          <TabsTrigger value="reader" className="gap-1.5 text-xs">
+            <FileSearch className="size-3.5" /> PDF / OCR
+          </TabsTrigger>
           <TabsTrigger value="password" className="gap-1.5 text-xs">
-            <KeyRound className="size-3.5" /> Password Check
+            <KeyRound className="size-3.5" /> Password
           </TabsTrigger>
           <TabsTrigger value="generator" className="gap-1.5 text-xs">
             <RefreshCw className="size-3.5" /> Generator
           </TabsTrigger>
           <TabsTrigger value="headers" className="gap-1.5 text-xs">
-            <MailSearch className="size-3.5" /> Email Headers
+            <MailSearch className="size-3.5" /> Headers
           </TabsTrigger>
           <TabsTrigger value="defang" className="gap-1.5 text-xs">
-            <Link2Off className="size-3.5" /> URL Defanger
+            <Link2Off className="size-3.5" /> Defanger
           </TabsTrigger>
         </TabsList>
 
+        <TabsContent value="site">
+          <LiveSiteScanTool />
+        </TabsContent>
+        <TabsContent value="reader">
+          <FileReaderTool />
+        </TabsContent>
         <TabsContent value="password">
           <PasswordCheckTool />
         </TabsContent>
@@ -106,6 +127,302 @@ function SecurityToolsPage() {
         </TabsContent>
       </Tabs>
     </PageShell>
+  );
+}
+
+function LiveSiteScanTool() {
+  const { mode, openPreview, send } = useChat();
+  const navigate = useNavigate();
+  const [target, setTarget] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [data, setData] = useState<SitePreviewData | null>(null);
+
+  const onScan = async (e: FormEvent) => {
+    e.preventDefault();
+    const clean = target.trim();
+    if (!clean) return;
+    setLoading(true);
+    setError(null);
+    setData(null);
+    try {
+      const res = await fetch("/api/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: clean, mode }),
+      });
+      if (!res.ok) {
+        throw new Error("Scan failed");
+      }
+      const json = (await res.json()) as SitePreviewData;
+      setData(json);
+    } catch {
+      setError("Could not complete live scan right now. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-border bg-card/60 p-5">
+      <div>
+        <h2 className="text-base font-medium">Live Domain, DNS &amp; TLS Scan</h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Queries live DNS (IPv4/IPv6/MX/SPF/DMARC/CAA), TLS certificates, IP geolocation/ASN,
+          Certificate Transparency subdomains, and public phishing feeds via TraceVoid&apos;s server.
+        </p>
+      </div>
+
+      <form onSubmit={onScan} className="flex flex-col gap-2 sm:flex-row">
+        <Input
+          value={target}
+          onChange={(e) => setTarget(e.currentTarget.value)}
+          placeholder="https://example.com, domain.com, or email@domain.com"
+          aria-label="Website URL, domain, or email to scan"
+          className="flex-1 text-sm"
+        />
+        <Button type="submit" disabled={!target.trim() || loading} className="shrink-0 gap-1.5">
+          {loading ? <Loader2 className="size-4 animate-spin" /> : <Globe className="size-4" />}
+          {loading ? "Scanning…" : "Scan Live"}
+        </Button>
+      </form>
+
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      {data && (
+        <div className="space-y-3 border-t border-border/70 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-foreground">{data.target}</p>
+              <p className="text-[11px] text-muted-foreground">
+                Kind: {data.kind} · Checked {data.fetchedAt.replace("T", " ").slice(0, 19)} UTC
+              </p>
+            </div>
+            {data.check && <RiskBadge level={data.check.level} score={data.check.score} />}
+          </div>
+
+          {data.note && (
+            <p className="rounded-xl border border-border bg-surface/60 px-3 py-2 text-xs text-muted-foreground">
+              {data.note}
+            </p>
+          )}
+
+          {data.dns && (
+            <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+              {[
+                ["IPv4", data.dns.ipv4.slice(0, 3).join(", ") || "None"],
+                ["MX Records", data.dns.mx.slice(0, 2).join(", ") || "None"],
+                ["SPF / DMARC", `SPF: ${data.dns.hasSpf === null ? "Unknown" : data.dns.hasSpf ? "Yes" : "No"} · DMARC: ${data.dns.hasDmarc === null ? "Unknown" : data.dns.hasDmarc ? "Yes" : "No"}`],
+                ["CAA", data.dns.caa.slice(0, 2).join(", ") || "None"],
+                ["TLS Issuer", data.snapshot?.tlsIssuer ?? "Unavailable"],
+                ["Host / ASN", [data.snapshot?.country, data.snapshot?.asnName].filter(Boolean).join(" · ") || "Unavailable"],
+              ].map(([k, v]) => (
+                <div key={k} className="rounded-xl border border-border/70 bg-surface/60 p-2.5">
+                  <dt className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    {k}
+                  </dt>
+                  <dd className="mt-0.5 break-all text-foreground">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+
+          {data.subdomains.length > 0 && (
+            <div className="rounded-xl border border-border/70 bg-surface/50 p-3 text-xs">
+              <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                Certificate Transparency Subdomains ({data.subdomains.length})
+              </p>
+              <p className="break-words font-mono text-[11px] text-muted-foreground">
+                {data.subdomains.slice(0, 12).join(", ")}
+                {data.subdomains.length > 12 ? ` (+${data.subdomains.length - 12} more)` : ""}
+              </p>
+            </div>
+          )}
+
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => openPreview(data.target, data.check)}
+              className="gap-1.5 text-xs"
+            >
+              <Globe className="size-3.5 text-primary" />
+              Open Full Preview
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                send(`Is this website safe? ${data.target}`);
+                void navigate({ to: "/" });
+              }}
+              className="gap-1.5 text-xs"
+            >
+              <Send className="size-3.5" />
+              Ask AI in Chat
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function FileReaderTool() {
+  const { send } = useChat();
+  const navigate = useNavigate();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState<string | null>(null);
+  const [progress, setProgress] = useState<string | null>(null);
+  const [result, setResult] = useState<ExtractedFileResult | null>(null);
+  const { copiedKey, copy } = useCopyButton();
+
+  const onFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("Please select a file smaller than 10 MB.");
+      return;
+    }
+    setFileName(file.name);
+    setResult(null);
+    setProgress(`Reading ${file.name}…`);
+    try {
+      const extracted = await extractFileContent(file, {
+        enableOcr: true,
+        onProgress: (label) => setProgress(label),
+      });
+      setResult(extracted);
+      if (!extracted.text) {
+        toast.info("No readable text found in this file.");
+      }
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  return (
+    <section className="space-y-4 rounded-2xl border border-border bg-card/60 p-5">
+      <div>
+        <h2 className="text-base font-medium">PDF &amp; Screenshot Text Reader (Local OCR)</h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Extracts real text, hidden links, and email addresses directly from PDFs, PNG/JPG
+          screenshots, `.eml`, or `.txt` files right inside your browser.
+        </p>
+      </div>
+
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*,.pdf,.txt,.eml,.log,.csv,.md"
+        className="hidden"
+        onChange={(e) => void onFile(e)}
+      />
+
+      <div className="flex flex-wrap items-center gap-3">
+        <Button
+          type="button"
+          onClick={() => inputRef.current?.click()}
+          disabled={Boolean(progress)}
+          className="gap-1.5"
+        >
+          {progress ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
+          {progress ?? "Choose PDF / Screenshot"}
+        </Button>
+        {fileName && <span className="text-xs text-muted-foreground">{fileName}</span>}
+      </div>
+
+      {result && (
+        <div className="space-y-3 border-t border-border/70 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
+              Method: {result.method === "pdf" ? `PDF (${result.pages ?? 1} pages)` : result.method === "ocr" ? "Screenshot OCR" : result.method === "text" ? "Plain text" : "None found"}
+            </span>
+            {result.text && (
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 text-xs"
+                  onClick={() => void copy(result.text, "extracted")}
+                >
+                  {copiedKey === "extracted" ? (
+                    <Check className="size-3.5" />
+                  ) : (
+                    <Copy className="size-3.5" />
+                  )}
+                  {copiedKey === "extracted" ? "Copied" : "Copy Text"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 gap-1 text-xs"
+                  onClick={() => {
+                    send(
+                      `Please check the text extracted from ${fileName ?? "my file"} for scams, phishing links, or safety risks:\n\n${result.text.slice(0, 4000)}`,
+                    );
+                    void navigate({ to: "/" });
+                  }}
+                >
+                  <Send className="size-3.5" />
+                  Analyze in Chat
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {(result.urls.length > 0 || result.emails.length > 0) && (
+            <div className="grid gap-2 text-xs sm:grid-cols-2">
+              {result.urls.length > 0 && (
+                <div className="rounded-xl border border-border/70 bg-surface/60 p-3">
+                  <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Links / Domains Found ({result.urls.length})
+                  </p>
+                  <ul className="space-y-1 font-mono text-[11px] text-foreground">
+                    {result.urls.map((u) => (
+                      <li key={u} className="break-all">
+                        {u}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {result.emails.length > 0 && (
+                <div className="rounded-xl border border-border/70 bg-surface/60 p-3">
+                  <p className="mb-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                    Email Addresses Found ({result.emails.length})
+                  </p>
+                  <ul className="space-y-1 font-mono text-[11px] text-foreground">
+                    {result.emails.map((em) => (
+                      <li key={em} className="break-all">
+                        {em}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          {result.text ? (
+            <Textarea
+              readOnly
+              value={result.text}
+              className="min-h-40 font-mono text-xs leading-relaxed"
+              aria-label="Extracted file text"
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No text could be extracted. Encrypted PDFs or very blurry images may need a clearer
+              screenshot.
+            </p>
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -245,7 +562,13 @@ function PasswordGeneratorTool() {
   const [numbers, setNumbers] = useState(true);
   const [symbols, setSymbols] = useState(true);
   const [generated, setGenerated] = useState(() =>
-    generateStrongPassword({ length: 20, uppercase: true, lowercase: true, numbers: true, symbols: true }),
+    generateStrongPassword({
+      length: 20,
+      uppercase: true,
+      lowercase: true,
+      numbers: true,
+      symbols: true,
+    }),
   );
   const { copiedKey, copy } = useCopyButton();
 
@@ -309,10 +632,38 @@ function PasswordGeneratorTool() {
 
         <div className="grid gap-3 pt-1 sm:grid-cols-2">
           {[
-            { label: "Uppercase (A–Z)", checked: uppercase, set: (v: boolean) => { setUppercase(v); regenerate(length, { uppercase: v, lowercase, numbers, symbols }); } },
-            { label: "Lowercase (a–z)", checked: lowercase, set: (v: boolean) => { setLowercase(v); regenerate(length, { uppercase, lowercase: v, numbers, symbols }); } },
-            { label: "Numbers (0–9)", checked: numbers, set: (v: boolean) => { setNumbers(v); regenerate(length, { uppercase, lowercase, numbers: v, symbols }); } },
-            { label: "Symbols (!@#$…)", checked: symbols, set: (v: boolean) => { setSymbols(v); regenerate(length, { uppercase, lowercase, numbers, symbols: v }); } },
+            {
+              label: "Uppercase (A–Z)",
+              checked: uppercase,
+              set: (v: boolean) => {
+                setUppercase(v);
+                regenerate(length, { uppercase: v, lowercase, numbers, symbols });
+              },
+            },
+            {
+              label: "Lowercase (a–z)",
+              checked: lowercase,
+              set: (v: boolean) => {
+                setLowercase(v);
+                regenerate(length, { uppercase, lowercase: v, numbers, symbols });
+              },
+            },
+            {
+              label: "Numbers (0–9)",
+              checked: numbers,
+              set: (v: boolean) => {
+                setNumbers(v);
+                regenerate(length, { uppercase, lowercase, numbers: v, symbols });
+              },
+            },
+            {
+              label: "Symbols (!@#$…)",
+              checked: symbols,
+              set: (v: boolean) => {
+                setSymbols(v);
+                regenerate(length, { uppercase, lowercase, numbers, symbols: v });
+              },
+            },
           ].map((opt) => (
             <label
               key={opt.label}
@@ -458,7 +809,7 @@ function EmailHeaderTool() {
 }
 
 function UrlDefangerTool() {
-  const [input, setInput] = useState("https://secure-paytm-kyc.verify-user.xyz/login");
+  const [input, setInput] = useState("");
   const { copiedKey, copy } = useCopyButton();
 
   const defanged = defangUrl(input);
@@ -493,9 +844,14 @@ function UrlDefangerTool() {
               variant="ghost"
               size="sm"
               className="h-7 gap-1 px-2 text-xs"
+              disabled={!defanged}
               onClick={() => void copy(defanged, "defang")}
             >
-              {copiedKey === "defang" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copiedKey === "defang" ? (
+                <Check className="size-3.5" />
+              ) : (
+                <Copy className="size-3.5" />
+              )}
               {copiedKey === "defang" ? "Copied" : "Copy"}
             </Button>
           </div>
@@ -512,9 +868,14 @@ function UrlDefangerTool() {
               variant="ghost"
               size="sm"
               className="h-7 gap-1 px-2 text-xs"
+              disabled={!refanged}
               onClick={() => void copy(refanged, "refang")}
             >
-              {copiedKey === "refang" ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+              {copiedKey === "refang" ? (
+                <Check className="size-3.5" />
+              ) : (
+                <Copy className="size-3.5" />
+              )}
               {copiedKey === "refang" ? "Copied" : "Copy"}
             </Button>
           </div>

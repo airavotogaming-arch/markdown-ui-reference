@@ -17,8 +17,8 @@ import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import { mermaid } from "@streamdown/mermaid";
 import type { UIMessage } from "ai";
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
-import type { ComponentProps, HTMLAttributes, ReactElement } from "react";
+import { ChevronLeftIcon, ChevronRightIcon, ExternalLink } from "lucide-react";
+import type { ComponentProps, HTMLAttributes, ReactElement, ReactNode } from "react";
 import {
   createContext,
   memo,
@@ -323,17 +323,75 @@ export type MessageResponseProps = ComponentProps<typeof Streamdown>;
 
 const streamdownPlugins = { cjk, code, math, mermaid };
 
+function safeChatHref(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+const TRUSTED_BARE_URL_RE =
+  /(^|[\s(—–-])(https:\/\/(?:www\.)?(?:cybercrime\.gov\.in|thanepolice\.gov\.in|mhcyber\.gov\.in|cert-in\.org\.in|safebrowsing\.google\.com|virustotal\.com|ic3\.gov)(?:\/[^\s),.;<>]*)?)/gi;
+
+function autoLinkifyTrustedMarkdown(raw: string): string {
+  // Split on inline/fenced code blocks so code spans stay untouched
+  const parts = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      return part.replace(TRUSTED_BARE_URL_RE, (full, prefix: string, url: string) => {
+        try {
+          const host = new URL(url).hostname.replace(/^www\./, "");
+          return `${prefix}[${host}](${url})`;
+        } catch {
+          return full;
+        }
+      });
+    })
+    .join("");
+}
+
+const streamdownComponents = {
+  a: ({ href, children }: { href?: string | undefined; children?: ReactNode | undefined }) => {
+    const safe = safeChatHref(href);
+    if (!safe) {
+      return <span className="underline decoration-dotted">{children}</span>;
+    }
+    return (
+      <a
+        href={safe}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="mx-0.5 inline-flex items-baseline gap-1 rounded-md border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-[0.92em] font-medium text-primary no-underline transition-colors hover:border-primary/70 hover:bg-primary/20 hover:text-primary-glow"
+      >
+        <span>{children}</span>
+        <ExternalLink className="inline size-3 shrink-0 translate-y-[1px]" aria-hidden />
+      </a>
+    );
+  },
+};
+
 export const MessageResponse = memo(
-  ({ className, ...props }: MessageResponseProps) => (
-    <Streamdown
-      className={cn(
-        "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
-        className
-      )}
-      plugins={streamdownPlugins}
-      {...props}
-    />
-  ),
+  ({ className, children, ...props }: MessageResponseProps) => {
+    const content =
+      typeof children === "string" ? autoLinkifyTrustedMarkdown(children) : children;
+    return (
+      <Streamdown
+        className={cn(
+          "size-full [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+          className
+        )}
+        plugins={streamdownPlugins}
+        components={streamdownComponents}
+        {...props}
+      >
+        {content}
+      </Streamdown>
+    );
+  },
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
     nextProps.isAnimating === prevProps.isAnimating

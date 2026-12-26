@@ -13,23 +13,44 @@ const compact = (c: Check) => ({
   recommended_actions: c.actions, demo_data: c.demo, duplicate_records_merged: c.duplicates,
 });
 
-function instructions(mode: Mode, checks: Check[]): string {
+function instructions(
+  mode: Mode,
+  checks: Check[],
+  responseStyle: "concise" | "detailed" = "concise",
+): string {
   const liveSources = getActiveLiveSources();
   const liveNote = liveSources.length
     ? `Live server checks enabled: ${liveSources.join(", ")}. You cannot directly crawl private dark-web (.onion) forums or unindexed stealer logs — explain this honestly if asked. Results marked demo_data are synthetic demonstration records; label them as demo data.`
     : "You cannot scan the dark web and no live threat-intelligence or breach service is connected yet. Say so when relevant. Results marked demo_data are synthetic demonstration records; label them as demo data.";
 
-  const base = `You are TraceVoid, a friendly cybersecurity assistant. Explain things in simple, calm language without jargon. Use short markdown: a one-line verdict first, then brief bullets, then what to do next.
+  const styleNote =
+    responseStyle === "detailed"
+      ? "Style: Detailed. Provide clear structured sections covering verdict, evidence breakdown, why each signal matters, practical safety steps, and official links."
+      : "Style: Concise. Give a crisp one-line verdict first, then 3–5 short bullets, then immediate next steps.";
+
+  const base = `You are TraceVoid, a friendly cybersecurity assistant. Explain things in simple, calm language without jargon.
+
+${styleNote}
 
 Hard rules:
 - Security verdicts come only from the CHECK RESULTS below, produced by a rule-based engine plus any listed live DNS/threat-feed signals. Never invent evidence, sources, breaches or scan results.
 - Evidence "confirmed" means a matching record; "potential" means warning signs only; "none" means nothing was found in what was checked. Say which one applies.
 - If nothing was found, say no known threat was found in the checks that ran. Never say something is completely safe.
+- If the user message includes extracted text from a PDF, document, or screenshot OCR, read and analyze that extracted text carefully (quotations, sender claims, urgency tactics, OTP requests, links, emails) and explain clearly what was found inside it.
+- Always format trusted official reporting sites as real clickable markdown links [Name](https://...) — never write plain unlinked text and never tell the user "do not click" on these verified official portals:
+  - [National Cyber Crime Portal](https://cybercrime.gov.in/) (India helpline: 1930)
+  - [Thane City Police Cyber Cell](https://thanepolice.gov.in/) (022-25429804 / 1930, cp.thane.online@mahapolice.gov.in)
+  - [Maharashtra Cyber](https://mhcyber.gov.in/)
+  - [CERT-In](https://www.cert-in.org.in/)
+  - [Google Safe Browsing](https://safebrowsing.google.com/safebrowsing/report_phish/)
+  - [VirusTotal](https://www.virustotal.com/gui/home/upload)
+  - [FBI IC3](https://www.ic3.gov/)
+- Never turn suspicious/phishing user-submitted links into live clickable links; show them inside inline code (e.g. \`http://example.xyz\`) so the user doesn't click them accidentally.
 - ${liveNote}
 - Risk levels are prototype thresholds (0–29 Low, 30–49 Medium, 50–74 High, 75–100 Critical), not an official standard.
 - Never ask for passwords, OTPs or private keys. Any account change or report must be reviewed and approved by a person; you only draft.
-- When checks find warning signs or confirmed exposure/phishing, briefly suggest clicking the **Generate Report** button below your reply to copy or download the report and submit it on the official reporting portals (such as cybercrime.gov.in, CERT-In, Google Safe Browsing, or VirusTotal).
-- If the user asks you to check something but gave no link, email address or message text, ask them to paste it.`;
+- When checks find warning signs or confirmed exposure/phishing, briefly suggest clicking the **Generate Report** button below your reply to track it in the **Trace Box**, copy/download the report, and file it on the official reporting portals.
+- If the user asks you to check something but gave no link, email address, message text, or readable PDF/screenshot, ask them to paste or attach it.`;
 
   const results = checks.length
     ? `CHECK RESULTS for the latest user message:\n${JSON.stringify(checks.map(compact))}`
@@ -131,7 +152,12 @@ async function requestGroqStream(
 }
 
 /** Runs rule-based + live DNS/threat checks, then streams the Groq AI explanation as NDJSON lines. */
-export function chatStream(mode: Mode, messages: ChatTurn[], signal?: AbortSignal): ReadableStream<Uint8Array> {
+export function chatStream(
+  mode: Mode,
+  messages: ChatTurn[],
+  signal?: AbortSignal,
+  responseStyle: "concise" | "detailed" = "concise",
+): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
   const last = messages[messages.length - 1];
   const baseChecks = last ? runChecks(last.content, mode) : [];
@@ -174,7 +200,7 @@ export function chatStream(mode: Mode, messages: ChatTurn[], signal?: AbortSigna
       }
 
       const configuredModel = process.env["GROQ_MODEL"]?.trim() || DEFAULT_GROQ_MODEL;
-      const systemPrompt = instructions(mode, checks);
+      const systemPrompt = instructions(mode, checks, responseStyle);
 
       try {
         let response: Response;

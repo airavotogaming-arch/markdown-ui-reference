@@ -23,6 +23,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import type { ChatAttachment } from "@/lib/chat-store";
 import { demoSuspiciousEmail } from "@/lib/demo-data";
 import type { Mode } from "@/lib/detection";
+import { extractFileContent } from "@/lib/file-extract";
 
 export type CheckDialogKind = "link" | "email" | "message";
 
@@ -40,8 +41,13 @@ const MESSAGE_DEMO =
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/i;
 
-export async function fileToChatAttachment(file: File): Promise<ChatAttachment> {
+export async function fileToChatAttachment(
+  file: File,
+  options?: { enableOcr?: boolean; onProgress?: (label: string) => void },
+): Promise<ChatAttachment> {
   const id = crypto.randomUUID();
+  const extracted = await extractFileContent(file, options);
+
   if (file.type.startsWith("image/")) {
     const previewUrl = await new Promise<string>((resolve) => {
       const reader = new FileReader();
@@ -49,31 +55,14 @@ export async function fileToChatAttachment(file: File): Promise<ChatAttachment> 
       reader.onerror = () => resolve("");
       reader.readAsDataURL(file);
     });
-    return { id, kind: "image", name: file.name, size: file.size, previewUrl };
-  }
-
-  const lower = file.name.toLowerCase();
-  const isTextReadable =
-    file.type.startsWith("text/") ||
-    lower.endsWith(".txt") ||
-    lower.endsWith(".eml") ||
-    lower.endsWith(".log") ||
-    lower.endsWith(".csv");
-
-  if (isTextReadable) {
-    try {
-      const text = (await file.text()).slice(0, 8000);
-      return {
-        id,
-        kind: "file",
-        name: file.name,
-        size: file.size,
-        mimeType: file.type || "text/plain",
-        extractedText: text,
-      };
-    } catch {
-      // fall through to non-text attachment
-    }
+    return {
+      id,
+      kind: "image",
+      name: file.name,
+      size: file.size,
+      previewUrl,
+      ...(extracted.text ? { extractedText: extracted.text, extractMethod: "ocr" as const } : {}),
+    };
   }
 
   return {
@@ -82,6 +71,14 @@ export async function fileToChatAttachment(file: File): Promise<ChatAttachment> 
     name: file.name,
     size: file.size,
     mimeType: file.type || "application/octet-stream",
+    ...(extracted.text
+      ? {
+          extractedText: extracted.text,
+          ...(extracted.method === "pdf" || extracted.method === "text"
+            ? { extractMethod: extracted.method }
+            : {}),
+        }
+      : {}),
   };
 }
 
@@ -100,6 +97,7 @@ export function ScanLinkDialog({
 }) {
   const [value, setValue] = useState("");
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [extractingLabel, setExtractingLabel] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -111,6 +109,7 @@ export function ScanLinkDialog({
       setError(null);
       setValue("");
       setAttachments([]);
+      setExtractingLabel(null);
       const timer = setTimeout(() => {
         if (kind === "message") textareaRef.current?.focus();
         else inputRef.current?.focus();
@@ -158,9 +157,16 @@ export function ScanLinkDialog({
       setError("Please attach a file smaller than 10 MB.");
       return;
     }
-    const att = await fileToChatAttachment(file);
-    setAttachments((prev) => [...prev.slice(0, 3), att]);
     setError(null);
+    setExtractingLabel(`Reading ${file.name}…`);
+    try {
+      const att = await fileToChatAttachment(file, {
+        onProgress: (label) => setExtractingLabel(label),
+      });
+      setAttachments((prev) => [...prev.slice(0, 3), att]);
+    } finally {
+      setExtractingLabel(null);
+    }
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -333,7 +339,9 @@ export function ScanLinkDialog({
                           Paste
                         </button>
                       </div>
-                      <span className="text-[10px] text-muted-foreground">Max 10 MB</span>
+                      <span className="text-[10px] text-muted-foreground">
+                        {extractingLabel ?? "PDF & image text auto-read · Max 10 MB"}
+                      </span>
                     </div>
                   </div>
 

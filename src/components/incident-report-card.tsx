@@ -20,6 +20,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useChat, type ChatAttachment } from "@/lib/chat-store";
 import type { Check as SecurityCheck, Mode } from "@/lib/detection";
 import { REPORT_PORTALS, safeHttpsUrl, type ReportPortal } from "@/lib/report-portals";
+import { defangUrl } from "@/lib/security-tools";
 import { cn } from "@/lib/utils";
 import { RiskBadge } from "./risk";
 import { TraceStatusBadge, traceStatusIndex } from "./trace-box";
@@ -264,7 +265,7 @@ export function IncidentReportCard({
   userText?: string;
   attachments?: ChatAttachment[];
 }) {
-  const { traces, upsertTrace, logTraceEvent, openTraceBox } = useChat();
+  const { traces, upsertTrace, logTraceEvent, openTraceBox, preferences } = useChat();
   const [generated, setGenerated] = useState(false);
   const [editing, setEditing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -286,26 +287,60 @@ export function IncidentReportCard({
   const activeTrace = traceIdRef.current
     ? traces.find((t) => t.id === traceIdRef.current)
     : undefined;
+  const reportAttachments = useMemo(
+    () => (preferences.includeEvidenceInReports ? attachments : []),
+    [preferences.includeEvidenceInReports, attachments],
+  );
+  const orderedPortals = useMemo(() => {
+    const rank = (p: ReportPortal) => {
+      if (preferences.defaultRegion === "thane") {
+        if (p.label.includes("Thane")) return 0;
+        if (p.label.includes("Maharashtra")) return 1;
+        if (p.label.includes("National Cyber")) return 2;
+      } else if (preferences.defaultRegion === "india") {
+        if (p.label.includes("National Cyber")) return 0;
+        if (p.label.includes("CERT-In")) return 1;
+        if (p.label.includes("Maharashtra")) return 2;
+      } else if (preferences.defaultRegion === "us") {
+        if (p.label.includes("FBI IC3")) return 0;
+        if (p.label.includes("Google Safe")) return 1;
+        if (p.label.includes("VirusTotal")) return 2;
+      } else {
+        if (p.label.includes("Google Safe")) return 0;
+        if (p.label.includes("VirusTotal")) return 1;
+        if (p.label.includes("FBI IC3")) return 2;
+      }
+      return 10;
+    };
+    return [...REPORT_PORTALS].sort((a, b) => rank(a) - rank(b));
+  }, [preferences.defaultRegion]);
+
+  const applyDefang = (text: string) => (preferences.defangReports ? defangUrl(text) : text);
 
   const defaultReport = useMemo(
     () =>
       generated
-        ? buildPlainReport(checks, mode, summaryText, userText, attachments, generatedAt)
+        ? applyDefang(
+            buildPlainReport(checks, mode, summaryText, userText, reportAttachments, generatedAt),
+          )
         : "",
-    [generated, checks, mode, summaryText, userText, attachments, generatedAt],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [generated, checks, mode, summaryText, userText, reportAttachments, generatedAt, preferences.defangReports],
   );
   const reportText = editedReport ?? defaultReport;
 
   const whatHappened = useMemo(
-    () => buildWhatHappened(checks, userText, attachments),
-    [checks, userText, attachments],
+    () => buildWhatHappened(checks, userText, reportAttachments),
+    [checks, userText, reportAttachments],
   );
 
   const onGenerate = () => {
     const now = `${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`;
     const tid = traceIdRef.current ?? makeTraceId();
     traceIdRef.current = tid;
-    const plain = buildPlainReport(checks, mode, summaryText, userText, attachments, now);
+    const plain = applyDefang(
+      buildPlainReport(checks, mode, summaryText, userText, reportAttachments, now),
+    );
     const primaryTarget = highest?.target ?? "Suspicious activity";
     const subject = `Cyber Incident Report (${highest?.level ?? "Check"} ${score}/100) — ${primaryTarget}`;
 
@@ -321,8 +356,8 @@ export function IncidentReportCard({
       riskLevel: highest?.level ?? "Low",
       mode,
       status: activeTrace?.status ?? "prepared",
-      attachmentCount: attachments.length,
-      attachmentLabels: attachments.map((a) =>
+      attachmentCount: reportAttachments.length,
+      attachmentLabels: reportAttachments.map((a) =>
         a.kind === "location" ? `Location: ${a.label}` : a.name,
       ),
       portalName: null,
@@ -342,10 +377,13 @@ export function IncidentReportCard({
           id: crypto.randomUUID(),
           at: now,
           label: activeTrace ? "Report regenerated" : "Report generated",
-          detail: `${checks.length} check${checks.length === 1 ? "" : "s"} · ${attachments.length} attachment${attachments.length === 1 ? "" : "s"} · Risk ${score}/100`,
+          detail: `${checks.length} check${checks.length === 1 ? "" : "s"} · ${reportAttachments.length} attachment${reportAttachments.length === 1 ? "" : "s"} · Risk ${score}/100`,
         },
       ],
     });
+    if (preferences.autoOpenTraceBox) {
+      openTraceBox(tid);
+    }
     toast.success(`Report ready & tracked in Trace Box (${tid}).`);
   };
 
@@ -735,7 +773,7 @@ export function IncidentReportCard({
           </div>
 
           <div className="grid gap-2.5 sm:grid-cols-2">
-            {REPORT_PORTALS.map((portal) => {
+            {orderedPortals.map((portal) => {
               const href = safeHttpsUrl(portal.url);
               if (!href) return null;
               return (
