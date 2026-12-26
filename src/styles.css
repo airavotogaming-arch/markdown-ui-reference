@@ -221,7 +221,7 @@
   animation: pink-glow-loop 6s ease-in-out infinite;
 }
 
-/* Soft light-pink ambient beam in the top-right corner of the main area. */
+/* Soft ambient beam in the top-right corner of the main area. */
 @utility beam {
   background:
     radial-gradient(62% 58% at 96% 4%, color-mix(in oklab, var(--primary-glow) 62%, transparent), transparent 72%),
@@ -231,6 +231,19 @@
   transform-origin: 90% 8%;
   will-change: transform, opacity;
   animation: beam-drift 10s ease-in-out infinite;
+}
+
+html[data-glow="vivid"] .beam {
+  background:
+    radial-gradient(68% 64% at 96% 4%, color-mix(in oklab, var(--primary-glow) 85%, transparent), transparent 74%),
+    radial-gradient(52% 48% at 76% 14%, color-mix(in oklab, var(--primary) 62%, transparent), transparent 72%),
+    radial-gradient(36% 32% at 94% 2%, color-mix(in oklab, var(--foreground) 58%, transparent), transparent 70%);
+  filter: blur(clamp(18px, 2.5vw, 32px)) saturate(1.22);
+}
+
+html[data-glow="off"] .beam {
+  opacity: 0 !important;
+  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

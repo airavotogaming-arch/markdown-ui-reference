@@ -13,6 +13,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { Activity, PanelRight } from "lucide-react";
+import { ColorPanelPopover } from "@/components/color-panel";
 import { SitePreviewPanel } from "@/components/site-preview-panel";
 import { TraceBoxPanel } from "@/components/trace-box";
 import { AppSidebar } from "@/components/app-sidebar";
@@ -42,10 +43,31 @@ function NotFoundComponent() {
   );
 }
 
+const CHUNK_RELOAD_KEY = "tracevoid.chunk-reload";
+
+function isDynamicImportError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk/i.test(
+    msg,
+  );
+}
+
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
   useEffect(() => {
+    if (typeof window !== "undefined" && isDynamicImportError(error)) {
+      try {
+        if (!window.sessionStorage.getItem(CHUNK_RELOAD_KEY)) {
+          window.sessionStorage.setItem(CHUNK_RELOAD_KEY, "1");
+          window.location.reload();
+          return;
+        }
+        window.sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      } catch {
+        // Ignore storage errors and show fallback UI
+      }
+    }
     reportLovableError(error, { boundary: "tanstack_root_error_component" });
   }, [error]);
 
@@ -61,6 +83,10 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
+              if (typeof window !== "undefined" && isDynamicImportError(error)) {
+                window.location.reload();
+                return;
+              }
               router.invalidate();
               reset();
             }}
@@ -172,6 +198,7 @@ function RootLayoutContent() {
           <SidebarTrigger aria-label="Toggle menu" />
           <ModeLabel />
           <div className="ml-auto flex items-center gap-1.5">
+            <ColorPanelPopover />
             <TraceBoxToggle />
             <PreviewToggle />
           </div>

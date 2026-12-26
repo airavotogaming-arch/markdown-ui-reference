@@ -11,6 +11,17 @@ import {
 import type { ChatRequestBody, ChatStreamLine, ResponseStyle } from "./chat-protocol";
 import { buildDemoIncidents, type Check, type IncidentStatus, type Mode, type RiskLevel } from "./detection";
 
+import {
+  applyThemeVariables,
+  DEFAULT_THEME_SETTINGS,
+  normalizeHex,
+  SURFACE_MOODS,
+  THEME_PRESETS,
+  type GlowIntensity,
+  type SurfaceMoodId,
+  type ThemePresetId,
+} from "./theme-colors";
+
 export type ReportRegion = "thane" | "india" | "us" | "global";
 
 export type AppPreferences = {
@@ -21,6 +32,10 @@ export type AppPreferences = {
   defangReports: boolean;
   includeEvidenceInReports: boolean;
   responseStyle: ResponseStyle;
+  themePreset: ThemePresetId;
+  customAccentHex: string;
+  surfaceMood: SurfaceMoodId;
+  glowIntensity: GlowIntensity;
 };
 
 export const DEFAULT_PREFERENCES: AppPreferences = {
@@ -31,6 +46,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
   defangReports: false,
   includeEvidenceInReports: true,
   responseStyle: "concise",
+  ...DEFAULT_THEME_SETTINGS,
 };
 
 const PREFS_STORAGE_KEY = "tracevoid.prefs.v1";
@@ -240,11 +256,40 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         ...(parsed.responseStyle === "concise" || parsed.responseStyle === "detailed"
           ? { responseStyle: parsed.responseStyle }
           : {}),
+        ...(parsed.themePreset === "custom" ||
+        THEME_PRESETS.some((p) => p.id === parsed.themePreset)
+          ? { themePreset: parsed.themePreset }
+          : {}),
+        ...(typeof parsed.customAccentHex === "string" && normalizeHex(parsed.customAccentHex)
+          ? { customAccentHex: normalizeHex(parsed.customAccentHex)! }
+          : {}),
+        ...(SURFACE_MOODS.some((m) => m.id === parsed.surfaceMood)
+          ? { surfaceMood: parsed.surfaceMood }
+          : {}),
+        ...(parsed.glowIntensity === "soft" ||
+        parsed.glowIntensity === "vivid" ||
+        parsed.glowIntensity === "off"
+          ? { glowIntensity: parsed.glowIntensity }
+          : {}),
       }));
     } catch {
       // ignore corrupted or unavailable localStorage
     }
   }, []);
+
+  useEffect(() => {
+    applyThemeVariables({
+      themePreset: preferences.themePreset,
+      customAccentHex: preferences.customAccentHex,
+      surfaceMood: preferences.surfaceMood,
+      glowIntensity: preferences.glowIntensity,
+    });
+  }, [
+    preferences.themePreset,
+    preferences.customAccentHex,
+    preferences.surfaceMood,
+    preferences.glowIntensity,
+  ]);
 
   const updatePreferences = useCallback((patch: Partial<AppPreferences>) => {
     setPreferences((prev) => {

@@ -19,6 +19,14 @@ export default defineConfig({
     server: { entry: "server" },
   },
   vite: {
+    optimizeDeps: {
+      include: [
+        "three",
+        "three/examples/jsm/environments/RoomEnvironment.js",
+        "pdfjs-dist",
+        "tesseract.js",
+      ],
+    },
     server: {
       host: "0.0.0.0",
       port: 3000,
