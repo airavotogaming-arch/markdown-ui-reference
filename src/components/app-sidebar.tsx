@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Building2, CircleUserRound, Clock, Info, MessageCircle, Plus, Settings, ShieldAlert, User } from "lucide-react";
+import { Building2, CircleUserRound, Clock, Info, MessageCircle, Plus, Settings, ShieldAlert, User, Wrench } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +18,7 @@ export function AppSidebar() {
   const nav = [
     { to: "/", label: "Chat", icon: MessageCircle },
     { to: "/history", label: "History", icon: Clock },
+    { to: "/tools", label: "Tools", icon: Wrench },
     ...(business ? [{ to: "/incidents", label: "Incidents", icon: ShieldAlert }] : []),
     { to: "/settings", label: "Settings", icon: Settings },
     { to: "/about", label: "About", icon: Info },
@@ -33,7 +34,7 @@ export function AppSidebar() {
       <SidebarHeader className="gap-4 p-3">
         <Link to="/" onClick={() => { newChat(); setOpenMobile(false); }} className="flex items-center gap-2 px-1 pt-1">
           <BrandMark className="size-7" />
-          <span className="text-base font-medium">CyberSathi</span>
+          <span className="text-base font-medium">TraceVoid</span>
         </Link>
         <Button
           variant="outline"

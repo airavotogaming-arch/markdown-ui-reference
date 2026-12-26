@@ -4,18 +4,22 @@ export type PreviewKind = "site" | "email" | "onion" | "invalid";
 
 export type SiteSnapshot = {
   uuid: string;
+  snapshotSource: "urlscan.io" | "microlink.io" | null;
   screenshotUrl: string | null;
   reportUrl: string | null;
   scannedAt: string | null;
   title: string | null;
+  description: string | null;
   finalUrl: string | null;
   httpStatus: string | null;
   ip: string | null;
   country: string | null;
+  city: string | null;
   asnName: string | null;
   tlsIssuer: string | null;
   tlsValidDays: number | null;
   tlsAgeDays: number | null;
+  tlsAuthorized: boolean | null;
   domainAgeDays: number | null;
   umbrellaRank: number | null;
   requests: number | null;
@@ -30,6 +34,7 @@ export type DnsProfile = {
   ipv6: string[];
   nameservers: string[];
   mx: string[];
+  caa: string[];
   hasSpf: boolean | null;
   hasDmarc: boolean | null;
 };
@@ -72,6 +77,7 @@ export type SitePreviewData = {
   check: Check | null;
   snapshot: SiteSnapshot | null;
   dns: DnsProfile | null;
+  subdomains: string[];
   openPhishMatch: boolean | null;
   exposure: EmailExposureProfile | null;
   references: SafeReferenceLink[];

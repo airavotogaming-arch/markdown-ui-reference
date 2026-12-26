@@ -10,9 +10,9 @@ import { cn } from "@/lib/utils";
 export const Route = createFileRoute("/settings")({
   head: () => ({
     meta: [
-      { title: "Settings — CyberSathi AI" },
+      { title: "Settings — TraceVoid" },
       { name: "description", content: "Choose Personal or Business mode and review the company security profile." },
-      { property: "og:title", content: "Settings — CyberSathi AI" },
+      { property: "og:title", content: "Settings — TraceVoid" },
       { property: "og:description", content: "Choose Personal or Business mode and review the company security profile." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -29,7 +29,7 @@ const modes: { id: Mode; icon: typeof User; name: string; text: string }[] = [
 function Settings() {
   const { mode, setMode } = useChat();
   return (
-    <PageShell title="Settings" intro="You are using CyberSathi AI as a guest. Nothing is saved after you leave.">
+    <PageShell title="Settings" intro="You are using TraceVoid as a guest. Nothing is saved after you leave.">
       <div className="grid gap-3 sm:grid-cols-2">
         {modes.map((m) => (
           <button
@@ -71,7 +71,7 @@ function Settings() {
             ))}
           </dl>
           <p className="mt-4 text-xs text-muted-foreground">
-            This is a fictional company used for the demonstration. CyberSathi AI never asks for passwords or private keys.
+            This is a fictional company used for the demonstration. TraceVoid never asks for passwords or private keys.
           </p>
         </section>
       )}

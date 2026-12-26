@@ -2,9 +2,23 @@ import { createContext, useCallback, useContext, useMemo, useRef, useState, type
 import type { ChatRequestBody, ChatStreamLine } from "./chat-protocol";
 import { buildDemoIncidents, type Check, type IncidentStatus, type Mode } from "./detection";
 
-export type ChatMessage = { id: string; role: "user" | "assistant"; text: string; checks: Check[]; error?: string };
+export type ChatAttachment =
+  | { id: string; kind: "image"; name: string; size: number; previewUrl: string }
+  | { id: string; kind: "file"; name: string; size: number; mimeType: string; extractedText?: string }
+  | { id: string; kind: "location"; label: string; lat: number; lng: number; mapUrl: string };
+
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  checks: Check[];
+  attachments?: ChatAttachment[];
+  error?: string;
+};
 export type Thread = { id: string; title: string; mode: Mode; updatedAt: number; messages: ChatMessage[] };
 export type ChatStatus = "ready" | "submitted" | "streaming" | "error";
+
+export type SendOptions = { mode?: Mode; attachments?: ChatAttachment[] };
 
 type Store = {
   mode: Mode;
@@ -14,8 +28,8 @@ type Store = {
   openThread: (id: string) => void;
   newChat: () => void;
   status: ChatStatus;
-  /** fresh starts a new chat, optionally in another mode. */
-  send: (text: string, fresh?: { mode: Mode }) => void;
+  /** mode starts a new chat in that mode; attachments stay in memory on the user bubble. */
+  send: (text: string, options?: SendOptions) => void;
   stop: () => void;
   incidentStatus: Record<string, IncidentStatus>;
   setIncidentStatus: (id: string, s: IncidentStatus) => void;
@@ -26,6 +40,39 @@ type Store = {
   setPreviewOpen: (open: boolean) => void;
   closePreview: () => void;
 };
+
+function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function buildPromptWithAttachments(text: string, attachments: ChatAttachment[]): string {
+  if (attachments.length === 0) return text;
+  const notes: string[] = [];
+  for (const att of attachments) {
+    if (att.kind === "image") {
+      notes.push(
+        `[Attached screenshot image: ${att.name} (${formatAttachmentSize(att.size)}) — note: image pixels are kept locally for the user's record and report; ask the user to paste any URLs, emails, or text shown if they weren't typed above]`,
+      );
+    } else if (att.kind === "file") {
+      if (att.extractedText?.trim()) {
+        notes.push(
+          `[Attached document: ${att.name} (${formatAttachmentSize(att.size)})]\n${att.extractedText.trim().slice(0, 4000)}`,
+        );
+      } else {
+        notes.push(
+          `[Attached PDF/document: ${att.name} (${formatAttachmentSize(att.size)}) — kept locally for the user's record and report; remind the user to paste key suspicious text, links, or headers if they want rule-based scoring]`,
+        );
+      }
+    } else if (att.kind === "location") {
+      notes.push(
+        `[User shared approximate location: ${att.lat.toFixed(4)}, ${att.lng.toFixed(4)} — use this only to give locally relevant emergency/cybercrime reporting guidance if helpful]`,
+      );
+    }
+  }
+  return [text, ...notes].filter(Boolean).join("\n\n");
+}
 
 const Ctx = createContext<Store | null>(null);
 
@@ -70,14 +117,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const send = useCallback(
-    (raw: string, fresh?: { mode: Mode }) => {
-      const text = raw.trim();
+    (raw: string, options?: SendOptions) => {
+      const attachments = options?.attachments ?? [];
+      const rawText = raw.trim();
+      const text =
+        rawText ||
+        (attachments.length > 0 ? "Please review the attached item(s) and guide me on what to check next." : "");
       if (!text || abortRef.current) return;
-      const existing = fresh ? undefined : threadsRef.current.find((t) => t.id === activeId);
+
+      const freshMode = options?.mode;
+      const existing = freshMode ? undefined : threadsRef.current.find((t) => t.id === activeId);
       const threadId = existing?.id ?? crypto.randomUUID();
-      const threadMode = existing?.mode ?? fresh?.mode ?? mode;
-      if (fresh) setMode(fresh.mode);
-      const userMsg: ChatMessage = { id: crypto.randomUUID(), role: "user", text, checks: [] };
+      const threadMode = existing?.mode ?? freshMode ?? mode;
+      if (freshMode) setMode(freshMode);
+
+      const userMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        text,
+        checks: [],
+        ...(attachments.length > 0 ? { attachments } : {}),
+      };
       const reply: ChatMessage = { id: crypto.randomUUID(), role: "assistant", text: "", checks: [] };
       const history = [...(existing?.messages ?? []).filter((m) => m.text), userMsg];
 
@@ -98,7 +158,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
       void (async () => {
         try {
-          const body: ChatRequestBody = { mode: threadMode, messages: history.map((m) => ({ role: m.role, content: m.text })) };
+          const body: ChatRequestBody = {
+            mode: threadMode,
+            messages: history.map((m) => ({
+              role: m.role,
+              content:
+                m.role === "user" && m.attachments && m.attachments.length > 0
+                  ? buildPromptWithAttachments(m.text, m.attachments)
+                  : m.text,
+            })),
+          };
           const res = await fetch("/api/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -115,16 +184,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             buffer += value;
             const lines = buffer.split("\n");
             buffer = lines.pop() ?? "";
-            for (const raw of lines) {
-              if (!raw) continue;
-              const line = JSON.parse(raw) as ChatStreamLine;
+            for (const rawLine of lines) {
+              if (!rawLine) continue;
+              const line = JSON.parse(rawLine) as ChatStreamLine;
               if (line.type === "checks") {
                 patchMessage(threadId, reply.id, (m) => ({ ...m, checks: line.checks }));
                 const previewable = line.checks.find((c) => c.kind === "link" || c.kind === "exposure");
                 if (previewable) {
                   setPreviewTarget(previewable.target);
                   setPreviewCheck(previewable);
-                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                  if (typeof window !== "undefined" && window.innerWidth >= 640) {
                     setPreviewOpen(true);
                   }
                 }

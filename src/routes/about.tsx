@@ -4,9 +4,9 @@ import { PageShell } from "@/components/page-shell";
 export const Route = createFileRoute("/about")({
   head: () => ({
     meta: [
-      { title: "About — CyberSathi AI" },
-      { name: "description", content: "CyberSathi AI is one assistant for cybersecurity awareness, detection and response, for people and businesses." },
-      { property: "og:title", content: "About — CyberSathi AI" },
+      { title: "About — TraceVoid" },
+      { name: "description", content: "TraceVoid is one assistant for cybersecurity awareness, detection and response, for people and businesses." },
+      { property: "og:title", content: "About — TraceVoid" },
       { property: "og:description", content: "One AI assistant for cybersecurity awareness, detection and response, for people and businesses." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
@@ -20,7 +20,7 @@ const steps = ["Search", "Detect", "Investigate", "Understand", "Prioritise", "R
 const sections = [
   {
     title: "What it does",
-    body: "CyberSathi AI helps everyday people stay safe online and helps businesses investigate and respond to threats — through one simple chat instead of many complicated tools.",
+    body: "TraceVoid helps everyday people stay safe online and helps businesses investigate and respond to threats — through one simple chat instead of many complicated tools.",
   },
   {
     title: "How a check works",
@@ -31,14 +31,18 @@ const sections = [
     body: "Personal mode keeps things simple: link, message and email exposure checks with practical advice. Business mode adds company context — registered domains, administrator accounts, risk ranking, duplicate merging, incidents and report drafts.",
   },
   {
+    title: "Live checks & privacy-safe tools",
+    body: "TraceVoid combines rule-based detection with free public threat sources: live DNS/CAA, TLS certificate inspection, CertSpotter subdomain discovery, OpenPhish, XposedOrNot breach analytics, urlscan.io/Microlink snapshots, and ipwho.is geo/ASN lookup (plus optional VirusTotal/Google Safe Browsing keys). The Security Tools page also runs k-anonymity password checks, password generation, email header analysis, and URL defanging right in your browser.",
+  },
+  {
     title: "What it does not do",
-    body: "This prototype does not scan the dark web and is not yet connected to live threat-intelligence or breach services. Exposure results come from synthetic demonstration records. Risk levels (0–29 Low, 30–49 Medium, 50–74 High, 75–100 Critical) are prototype thresholds, not an official standard. Finding nothing never means something is guaranteed safe.",
+    body: "TraceVoid does not crawl or render private Tor (.onion) dark-web forums or unindexed stealer logs directly. Demo incidents in Business mode use synthetic records. Risk levels (0–29 Low, 30–49 Medium, 50–74 High, 75–100 Critical) are prototype thresholds, not an official standard. Finding nothing never means something is guaranteed safe.",
   },
 ];
 
 function About() {
   return (
-    <PageShell title="About CyberSathi AI" intro="One AI assistant. Complete cybersecurity awareness, detection and response.">
+    <PageShell title="About TraceVoid" intro="One AI assistant. Complete cybersecurity awareness, detection and response.">
       <div className="flex flex-wrap gap-2">
         {steps.map((s, i) => (
           <span key={s} className="rounded-full border border-border px-3 py-1 text-xs text-muted-foreground">

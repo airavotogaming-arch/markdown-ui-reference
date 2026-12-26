@@ -8,7 +8,7 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -87,9 +87,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "CyberSathi AI" },
+      { title: "TraceVoid" },
       { name: "description", content: "One AI assistant for cybersecurity awareness, detection and response." },
-      { property: "og:title", content: "CyberSathi AI" },
+      { property: "og:title", content: "TraceVoid" },
       { property: "og:description", content: "One AI assistant for cybersecurity awareness, detection and response." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
@@ -133,28 +133,52 @@ function RootComponent() {
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
       <ChatProvider>
         <SidebarProvider>
-          <div className="flex h-dvh w-full overflow-hidden bg-background font-sans">
-            <AppSidebar />
-            <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-              <div
-                aria-hidden
-                className="beam pointer-events-none absolute -top-12 -right-8 h-[clamp(300px,55vh,560px)] w-[clamp(280px,58vw,740px)]"
-              />
-              <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 px-3">
-                <SidebarTrigger aria-label="Toggle menu" />
-                <ModeLabel />
-                <PreviewToggle />
-              </header>
-              <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-                <Outlet />
-              </div>
-            </main>
-            <SitePreviewPanel />
-          </div>
+          <RootLayoutContent />
           <Toaster />
         </SidebarProvider>
       </ChatProvider>
     </QueryClientProvider>
+  );
+}
+
+function RootLayoutContent() {
+  const { previewOpen } = useChat();
+  const [previewMaximized, setPreviewMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!previewOpen) setPreviewMaximized(false);
+  }, [previewOpen]);
+
+  return (
+    <div className="flex h-dvh w-full overflow-hidden bg-background font-sans">
+      <AppSidebar />
+      <main
+        className={`relative min-w-0 flex-1 flex-col overflow-hidden ${
+          previewOpen
+            ? previewMaximized
+              ? "hidden"
+              : "hidden sm:flex"
+            : "flex"
+        }`}
+      >
+        <div
+          aria-hidden
+          className="beam pointer-events-none absolute -top-12 -right-8 h-[clamp(300px,55vh,560px)] w-[clamp(280px,58vw,740px)]"
+        />
+        <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 px-3">
+          <SidebarTrigger aria-label="Toggle menu" />
+          <ModeLabel />
+          <PreviewToggle />
+        </header>
+        <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+          <Outlet />
+        </div>
+      </main>
+      <SitePreviewPanel
+        maximized={previewMaximized}
+        onMaximizedChange={setPreviewMaximized}
+      />
+    </div>
   );
 }
 

@@ -77,7 +77,7 @@ function editDistance(a: string, b: string): number {
   return prev[b.length] ?? 0;
 }
 
-const NO_FEED = "CyberSathi rule-based checks (no live threat-intelligence feed is connected yet)";
+const NO_FEED = "TraceVoid rule-based checks (no live threat-intelligence feed is connected yet)";
 
 export function analyzeUrl(raw: string, mode: Mode = "personal"): Check {
   const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`;
@@ -186,7 +186,7 @@ export function analyzeMessage(text: string, mode: Mode = "personal"): Check {
     level: riskLevel(score),
     evidence: signals.length > 0 ? "potential" : "none",
     signals,
-    source: "CyberSathi rule-based message checks (sender authentication such as SPF, DKIM and DMARC was not checked)",
+    source: "TraceVoid rule-based message checks (sender authentication such as SPF, DKIM and DMARC was not checked)",
     actions:
       signals.length > 0
         ? ["Do not click links or reply.", "Keep the message as evidence and report it.", "Block the sender or domain."]

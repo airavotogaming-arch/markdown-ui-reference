@@ -7,9 +7,9 @@ import { useChat } from "@/lib/chat-store";
 export const Route = createFileRoute("/history")({
   head: () => ({
     meta: [
-      { title: "History — CyberSathi AI" },
+      { title: "History — TraceVoid" },
       { name: "description", content: "Your previous cybersecurity checks and investigations from this session." },
-      { property: "og:title", content: "History — CyberSathi AI" },
+      { property: "og:title", content: "History — TraceVoid" },
       { property: "og:description", content: "Your previous cybersecurity checks and investigations from this session." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

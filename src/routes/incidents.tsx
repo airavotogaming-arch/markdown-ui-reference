@@ -13,9 +13,9 @@ import { buildDemoIncidents, INCIDENT_STATUSES, type IncidentStatus } from "@/li
 export const Route = createFileRoute("/incidents")({
   head: () => ({
     meta: [
-      { title: "Incidents — CyberSathi AI" },
+      { title: "Incidents — TraceVoid" },
       { name: "description", content: "Track company security incidents from detection to resolution, ranked by risk." },
-      { property: "og:title", content: "Incidents — CyberSathi AI" },
+      { property: "og:title", content: "Incidents — TraceVoid" },
       { property: "og:description", content: "Track company security incidents from detection to resolution, ranked by risk." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },

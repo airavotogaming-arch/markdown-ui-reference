@@ -3,12 +3,15 @@
 // - XposedOrNot Breach Analytics (public data breaches, exposed data types, password risk, pastes)
 // - OpenPhish community feed (active phishing URLs/hosts, cached 15 minutes in memory)
 // - urlscan.io public scan index (sandboxed screenshots, domain age, TLS issuer, hosting ASN, country)
+// - Fallback when a site has no cached urlscan.io snapshot: Microlink screenshot/metadata,
+//   ipwho.is geo/ASN (public IPv4 only), and direct node:tls peer certificate inspection (no HTTP body fetched).
 // Plus optional free-tier API keys: VIRUSTOTAL_API_KEY, GOOGLE_SAFE_BROWSING_API_KEY.
 // Optional paid key if supplied later: HIBP_API_KEY.
 //
 // Pure rule-based verdicts remain in src/lib/detection.ts. This module never fetches
 // user-supplied URLs or .onion sites directly, avoiding SSRF and unsafe content loading.
-import { resolve4, resolve6, resolveMx, resolveNs, resolveTxt } from "node:dns/promises";
+import { resolve4, resolve6, resolveCaa, resolveMx, resolveNs, resolveTxt } from "node:dns/promises";
+import { connect as tlsConnect } from "node:tls";
 import { analyzeUrl, checkExposure, riskLevel, type Check, type Mode, type Signal } from "./detection";
 import type {
   BreachDetailItem,
@@ -20,7 +23,9 @@ import type {
 } from "./preview-protocol";
 
 const DNS_TIMEOUT_MS = 2500;
+const TLS_TIMEOUT_MS = 2500;
 const API_TIMEOUT_MS = 4500;
+const MICROLINK_TIMEOUT_MS = 6500;
 const OPENPHISH_CACHE_TTL_MS = 15 * 60 * 1000;
 
 const SAFE_BROWSING_URL = "https://safebrowsing.googleapis.com/v4/threatMatches:find";
@@ -30,6 +35,9 @@ const XPOSEDORNOT_SIMPLE_URL = "https://api.xposedornot.com/v1/check-email/";
 const HIBP_URL_BASE = "https://haveibeenpwned.com/api/v3/breachedaccount/";
 const OPENPHISH_FEED_URL = "https://openphish.com/feed.txt";
 const URLSCAN_SEARCH_URL = "https://urlscan.io/api/v1/search/";
+const MICROLINK_API_URL = "https://api.microlink.io/";
+const IPWHO_API_URL = "https://ipwho.is/";
+const CERTSPOTTER_API_URL = "https://api.certspotter.com/v1/issuances";
 
 const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".arpa", ".home", ".lan"];
 const HOSTNAME_RE =
@@ -57,6 +65,30 @@ function isSafeEmail(email: string): boolean {
   return isSafePublicHostname(domain);
 }
 
+function isPublicIpv4(ip: string): boolean {
+  const parts = ip.trim().split(".");
+  if (parts.length !== 4) return false;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return false;
+    nums.push(n);
+  }
+  const a = nums[0]!;
+  const b = nums[1]!;
+  const c = nums[2]!;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 100 && b >= 64 && b <= 127) return false; // CGNAT 100.64.0.0/10
+  if (a === 169 && b === 254) return false; // link-local
+  if (a === 172 && b >= 16 && b <= 31) return false; // RFC1918
+  if (a === 192 && b === 0 && c === 0) return false; // IETF protocol assignments
+  if (a === 192 && b === 168) return false; // RFC1918
+  if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking
+  if (a >= 224) return false; // multicast & reserved (224/4, 240/4)
+  return true;
+}
+
 function isSafeScreenshotUrl(url: string | undefined): string | null {
   if (!url) return null;
   try {
@@ -66,6 +98,23 @@ function isSafeScreenshotUrl(url: string | undefined): string | null {
       parsed.hostname === "urlscan.io" &&
       parsed.pathname.startsWith("/screenshots/") &&
       parsed.pathname.endsWith(".png")
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function isSafeMicrolinkScreenshotUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === "https:" &&
+      (host === "microlink.io" || host.endsWith(".microlink.io"))
     ) {
       return parsed.toString();
     }
@@ -168,14 +217,25 @@ async function checkMailDomainDns(domain: string): Promise<{
 
 async function fetchFullDnsProfile(host: string): Promise<DnsProfile | null> {
   if (!isSafePublicHostname(host)) return null;
-  const [v4, v6, ns, mx, txt, dmarcTxt] = await Promise.all([
+  const [v4, v6, ns, mx, txt, dmarcTxt, caa] = await Promise.all([
     withTimeout(resolve4(host), DNS_TIMEOUT_MS),
     withTimeout(resolve6(host), DNS_TIMEOUT_MS),
     withTimeout(resolveNs(host), DNS_TIMEOUT_MS),
     withTimeout(resolveMx(host), DNS_TIMEOUT_MS),
     withTimeout(resolveTxt(host), DNS_TIMEOUT_MS),
     withTimeout(resolveTxt(`_dmarc.${host}`), DNS_TIMEOUT_MS),
+    withTimeout(resolveCaa(host), DNS_TIMEOUT_MS),
   ]);
+
+  const caaEntries = (caa ?? [])
+    .map((entry) => {
+      if (entry.issue) return `issue "${entry.issue}"`;
+      if (entry.issuewild) return `issuewild "${entry.issuewild}"`;
+      if (entry.iodef) return `iodef "${entry.iodef}"`;
+      return "";
+    })
+    .filter(Boolean)
+    .slice(0, 6);
 
   return {
     ipv4: (v4 ?? []).slice(0, 6),
@@ -186,6 +246,7 @@ async function fetchFullDnsProfile(host: string): Promise<DnsProfile | null> {
       .sort((a, b) => a.priority - b.priority)
       .map((m) => m.exchange)
       .slice(0, 6),
+    caa: caaEntries,
     hasSpf: txt
       ? txt.some((parts) => parts.join("").toLowerCase().includes("v=spf1"))
       : null,
@@ -193,6 +254,45 @@ async function fetchFullDnsProfile(host: string): Promise<DnsProfile | null> {
       ? dmarcTxt.some((parts) => parts.join("").toLowerCase().includes("v=dmarc1"))
       : null,
   };
+}
+
+type CertSpotterIssuance = {
+  dns_names?: string[];
+};
+
+/** Discovers public subdomains from CertSpotter Certificate Transparency logs without touching the target host. */
+async function fetchCertSpotterSubdomains(host: string): Promise<string[]> {
+  if (!isSafePublicHostname(host)) return [];
+  try {
+    const cleanHost = host.toLowerCase();
+    const res = await fetchWithTimeout(
+      `${CERTSPOTTER_API_URL}?domain=${encodeURIComponent(cleanHost)}&include_subdomains=true&expand=dns_names`,
+      { headers: { Accept: "application/json", "User-Agent": "TraceVoid" } },
+      API_TIMEOUT_MS,
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as CertSpotterIssuance[];
+    if (!Array.isArray(data)) return [];
+    const found = new Set<string>();
+    for (const item of data) {
+      if (!Array.isArray(item.dns_names)) continue;
+      for (const rawName of item.dns_names) {
+        if (typeof rawName !== "string") continue;
+        const normalized = rawName.trim().toLowerCase().replace(/^\*\./, "");
+        if (
+          normalized &&
+          normalized !== cleanHost &&
+          (normalized.endsWith(`.${cleanHost}`)) &&
+          isSafePublicHostname(normalized)
+        ) {
+          found.add(normalized);
+        }
+      }
+    }
+    return [...found].sort().slice(0, 25);
+  } catch {
+    return [];
+  }
 }
 
 // --- OpenPhish community feed (free, no key, cached 15 min) ---
@@ -209,7 +309,7 @@ async function getOpenPhishHosts(): Promise<Set<string> | null> {
   openPhishInFlight = (async () => {
     try {
       const res = await fetchWithTimeout(OPENPHISH_FEED_URL, {
-        headers: { "User-Agent": "CyberSathi-AI" },
+        headers: { "User-Agent": "TraceVoid" },
         redirect: "follow",
       });
       if (!res.ok) return null;
@@ -282,7 +382,7 @@ async function checkUrlscan(host: string): Promise<SiteSnapshot | null> {
   try {
     const query = encodeURIComponent(`domain:${host}`);
     const res = await fetchWithTimeout(`${URLSCAN_SEARCH_URL}?q=${query}&size=3`, {
-      headers: { Accept: "application/json", "User-Agent": "CyberSathi-AI" },
+      headers: { Accept: "application/json", "User-Agent": "TraceVoid" },
     });
     if (!res.ok) return null;
     const data = (await res.json()) as UrlscanResponse;
@@ -320,15 +420,18 @@ async function checkUrlscan(host: string): Promise<SiteSnapshot | null> {
 
     return {
       uuid,
+      snapshotSource: screenshotUrl ? "urlscan.io" : null,
       screenshotUrl,
       reportUrl,
       scannedAt: typeof first.task?.time === "string" ? first.task.time : null,
       title: typeof p.title === "string" && p.title.trim() ? p.title.trim().slice(0, 120) : null,
+      description: null,
       finalUrl: safeFinalUrl,
       httpStatus:
         p.status !== undefined && p.status !== null ? String(p.status).slice(0, 10) : null,
       ip: typeof p.ip === "string" ? p.ip.slice(0, 64) : null,
       country: typeof p.country === "string" && p.country.trim() ? p.country.trim() : null,
+      city: null,
       asnName:
         typeof p.asnname === "string" && p.asnname.trim() ? p.asnname.trim().slice(0, 100) : null,
       tlsIssuer:
@@ -337,6 +440,7 @@ async function checkUrlscan(host: string): Promise<SiteSnapshot | null> {
           : null,
       tlsValidDays: typeof p.tlsValidDays === "number" ? p.tlsValidDays : null,
       tlsAgeDays: typeof p.tlsAgeDays === "number" ? p.tlsAgeDays : null,
+      tlsAuthorized: null,
       domainAgeDays: age,
       umbrellaRank: typeof p.umbrellaRank === "number" ? p.umbrellaRank : null,
       requests: typeof first.stats?.requests === "number" ? first.stats.requests : null,
@@ -350,6 +454,190 @@ async function checkUrlscan(host: string): Promise<SiteSnapshot | null> {
   } catch {
     return null;
   }
+}
+
+// --- Fallback live preview sources (free, no key, used only when urlscan.io lacks data) ---
+type MicrolinkResponse = {
+  status?: string;
+  data?: {
+    title?: string | null;
+    description?: string | null;
+    url?: string | null;
+    screenshot?: { url?: string | null } | null;
+  } | null;
+};
+
+type MicrolinkPreviewResult = {
+  screenshotUrl: string | null;
+  title: string | null;
+  description: string | null;
+  finalUrl: string | null;
+};
+
+async function checkMicrolinkPreview(host: string): Promise<MicrolinkPreviewResult | null> {
+  if (!isSafePublicHostname(host)) return null;
+  try {
+    const targetUrl = encodeURIComponent(`https://${host}`);
+    const res = await fetchWithTimeout(
+      `${MICROLINK_API_URL}?url=${targetUrl}&screenshot=true`,
+      { headers: { Accept: "application/json", "User-Agent": "TraceVoid" } },
+      MICROLINK_TIMEOUT_MS,
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as MicrolinkResponse;
+    if (json.status !== "success" || !json.data) return null;
+
+    const d = json.data;
+    const screenshotUrl = isSafeMicrolinkScreenshotUrl(
+      typeof d.screenshot?.url === "string" ? d.screenshot.url : undefined,
+    );
+    const title =
+      typeof d.title === "string" && d.title.trim() ? d.title.trim().slice(0, 120) : null;
+    const description =
+      typeof d.description === "string" && d.description.trim()
+        ? d.description.trim().slice(0, 260)
+        : null;
+    const finalUrl =
+      typeof d.url === "string" && /^https?:\/\//i.test(d.url) ? d.url.slice(0, 300) : null;
+
+    if (!screenshotUrl && !title && !description && !finalUrl) return null;
+    return { screenshotUrl, title, description, finalUrl };
+  } catch {
+    return null;
+  }
+}
+
+type IpWhoResponse = {
+  success?: boolean;
+  country?: string;
+  country_code?: string;
+  city?: string;
+  connection?: {
+    asn?: number;
+    org?: string;
+    isp?: string;
+  };
+};
+
+type IpGeoResult = {
+  country: string | null;
+  city: string | null;
+  asnName: string | null;
+};
+
+async function checkIpGeo(ip: string): Promise<IpGeoResult | null> {
+  if (!isPublicIpv4(ip)) return null;
+  try {
+    const res = await fetchWithTimeout(`${IPWHO_API_URL}${encodeURIComponent(ip)}`, {
+      headers: { Accept: "application/json", "User-Agent": "TraceVoid" },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as IpWhoResponse;
+    if (data.success !== true) return null;
+
+    const country =
+      typeof data.country === "string" && data.country.trim()
+        ? data.country.trim().slice(0, 64)
+        : typeof data.country_code === "string" && data.country_code.trim()
+          ? data.country_code.trim().slice(0, 8)
+          : null;
+    const city =
+      typeof data.city === "string" && data.city.trim() ? data.city.trim().slice(0, 64) : null;
+    const org =
+      typeof data.connection?.org === "string" && data.connection.org.trim()
+        ? data.connection.org.trim()
+        : typeof data.connection?.isp === "string" && data.connection.isp.trim()
+          ? data.connection.isp.trim()
+          : "";
+    const asnPrefix =
+      typeof data.connection?.asn === "number" && Number.isFinite(data.connection.asn)
+        ? `AS${data.connection.asn} `
+        : "";
+    const asnName = org ? `${asnPrefix}${org}`.slice(0, 100) : asnPrefix ? asnPrefix.trim() : null;
+
+    if (!country && !city && !asnName) return null;
+    return { country, city, asnName };
+  } catch {
+    return null;
+  }
+}
+
+type TlsCertResult = {
+  issuer: string | null;
+  validDays: number | null;
+  ageDays: number | null;
+  authorized: boolean;
+};
+
+function certFieldToString(value: string | string[] | undefined): string | null {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (Array.isArray(value)) {
+    const first = value.find((v) => typeof v === "string" && v.trim().length > 0);
+    if (first) return first.trim();
+  }
+  return null;
+}
+
+/** Connects to an already-resolved public IPv4 on port 443 to read only the TLS peer certificate (sends no HTTP data). */
+function inspectTlsCert(host: string, publicIp: string): Promise<TlsCertResult | null> {
+  if (!isSafePublicHostname(host) || !isPublicIpv4(publicIp)) {
+    return Promise.resolve(null);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const socket = tlsConnect({
+      host: publicIp,
+      port: 443,
+      servername: host,
+      rejectUnauthorized: false,
+      timeout: TLS_TIMEOUT_MS,
+    });
+
+    const finish = (result: TlsCertResult | null) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+
+    socket.once("secureConnect", () => {
+      try {
+        const cert = socket.getPeerCertificate();
+        if (!cert || Object.keys(cert).length === 0) {
+          finish(null);
+          return;
+        }
+        const issuer = (
+          certFieldToString(cert.issuer?.O) ?? certFieldToString(cert.issuer?.CN)
+        )?.slice(0, 80) ?? null;
+
+        const nowMs = Date.now();
+        const validToMs = cert.valid_to ? Date.parse(cert.valid_to) : Number.NaN;
+        const validFromMs = cert.valid_from ? Date.parse(cert.valid_from) : Number.NaN;
+        const msPerDay = 86_400_000;
+
+        const validDays = Number.isFinite(validToMs)
+          ? Math.max(0, Math.round((validToMs - nowMs) / msPerDay))
+          : null;
+        const ageDays = Number.isFinite(validFromMs)
+          ? Math.max(0, Math.round((nowMs - validFromMs) / msPerDay))
+          : null;
+
+        finish({
+          issuer,
+          validDays,
+          ageDays,
+          authorized: socket.authorized,
+        });
+      } catch {
+        finish(null);
+      }
+    });
+
+    socket.once("timeout", () => finish(null));
+    socket.once("error", () => finish(null));
+  });
 }
 
 // --- Breach exposure checks (XposedOrNot free analytics + optional HIBP) ---
@@ -407,7 +695,7 @@ function emptyBreachResult(source: string, status: BreachCheckResult["status"]):
 async function checkXposedOrNotSimple(email: string): Promise<BreachCheckResult> {
   try {
     const res = await fetchWithTimeout(`${XPOSEDORNOT_SIMPLE_URL}${encodeURIComponent(email)}`, {
-      headers: { Accept: "application/json", "User-Agent": "CyberSathi-AI" },
+      headers: { Accept: "application/json", "User-Agent": "TraceVoid" },
     });
     if (res.status === 404) return emptyBreachResult("XposedOrNot", "clean");
     if (!res.ok) return emptyBreachResult("XposedOrNot", "unavailable");
@@ -445,7 +733,7 @@ async function checkXposedOrNotAnalytics(email: string): Promise<BreachCheckResu
   try {
     const res = await fetchWithTimeout(
       `${XPOSEDORNOT_ANALYTICS_URL}${encodeURIComponent(email)}`,
-      { headers: { Accept: "application/json", "User-Agent": "CyberSathi-AI" } },
+      { headers: { Accept: "application/json", "User-Agent": "TraceVoid" } },
     );
     if (res.status === 404) return emptyBreachResult("XposedOrNot", "clean");
     if (!res.ok) return checkXposedOrNotSimple(email);
@@ -547,7 +835,7 @@ async function checkHaveIBeenPwned(email: string, apiKey: string): Promise<Breac
         headers: {
           "hibp-api-key": apiKey,
           Accept: "application/json",
-          "User-Agent": "CyberSathi-AI",
+          "User-Agent": "TraceVoid",
         },
       },
     );
@@ -591,7 +879,7 @@ async function checkGoogleSafeBrowsing(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        client: { clientId: "cybersathi-ai", clientVersion: "1.0.0" },
+        client: { clientId: "tracevoid", clientVersion: "1.0.0" },
         threatInfo: {
           threatTypes: [
             "MALWARE",
@@ -665,7 +953,7 @@ function recalculate(check: Check, extraSignals: Signal[], sources: string[], co
         : "none";
   const sourceSuffix = sources.length > 0 ? ` + ${sources.join(" + ")}` : "";
   const updatedSource = check.source.includes("no live threat-intelligence feed")
-    ? `CyberSathi rule-based checks${sourceSuffix}`
+    ? `TraceVoid rule-based checks${sourceSuffix}`
     : `${check.source}${sourceSuffix}`;
 
   return {
@@ -1134,6 +1422,7 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
       check,
       snapshot: null,
       dns,
+      subdomains: [],
       openPhishMatch: null,
       exposure: profile,
       references: buildEmailReferences(email),
@@ -1160,6 +1449,7 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
       check: analyzeUrl(trimmed, mode),
       snapshot: null,
       dns: null,
+      subdomains: [],
       openPhishMatch: null,
       exposure: null,
       references: [
@@ -1179,7 +1469,7 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
           url: "https://cybercrime.gov.in/",
         },
       ],
-      note: "This is a Tor (.onion) dark-web address. For safety, CyberSathi never connects to or renders .onion sites directly from this preview browser.",
+      note: "This is a Tor (.onion) dark-web address. For safety, TraceVoid never connects to or renders .onion sites directly from this preview browser.",
       fetchedAt,
     };
   }
@@ -1193,6 +1483,7 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
       check: null,
       snapshot: null,
       dns: null,
+      subdomains: [],
       openPhishMatch: null,
       exposure: null,
       references: [],
@@ -1201,19 +1492,69 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
     };
   }
 
-  // Case 5: Public website domain -> Sandboxed urlscan.io snapshot + live DNS + OpenPhish + optional feeds
+  // Case 5: Public website domain -> Sandboxed urlscan.io snapshot + live DNS + OpenPhish
+  // + fallback Microlink screenshot, ipwho.is geo/ASN, and live TLS certificate inspection.
   const baseCheck = analyzeUrl(trimmed, mode);
   const gsbKey = process.env["GOOGLE_SAFE_BROWSING_API_KEY"]?.trim();
   const vtKey = process.env["VIRUSTOTAL_API_KEY"]?.trim();
   const safeUrl = `https://${host}/`;
 
-  const [dns, snapshot, openPhishMatch, gsbResult, vtResult] = await Promise.all([
+  const [dns, urlscanSnapshot, openPhishMatch, subdomains, gsbResult, vtResult] = await Promise.all([
     fetchFullDnsProfile(host),
     checkUrlscan(host),
     checkOpenPhish(host),
+    fetchCertSpotterSubdomains(host),
     gsbKey ? checkGoogleSafeBrowsing(safeUrl, gsbKey) : Promise.resolve(null),
     vtKey ? checkVirusTotalUrl(safeUrl, vtKey) : Promise.resolve(null),
   ]);
+
+  const primaryIp = urlscanSnapshot?.ip ?? dns?.ipv4[0] ?? null;
+  const safePublicIp = primaryIp && isPublicIpv4(primaryIp) ? primaryIp : null;
+
+  const domainResolves = dns === null || dns.ipv4.length > 0 || dns.ipv6.length > 0;
+  const needMicrolink = domainResolves && (!urlscanSnapshot || !urlscanSnapshot.screenshotUrl);
+  const needGeo = Boolean(safePublicIp && (!urlscanSnapshot?.country || !urlscanSnapshot?.asnName));
+  const needTls = Boolean(safePublicIp && !urlscanSnapshot?.tlsIssuer);
+
+  const [microlink, geo, tlsInfo] = await Promise.all([
+    needMicrolink ? checkMicrolinkPreview(host) : Promise.resolve(null),
+    needGeo && safePublicIp ? checkIpGeo(safePublicIp) : Promise.resolve(null),
+    needTls && safePublicIp ? inspectTlsCert(host, safePublicIp) : Promise.resolve(null),
+  ]);
+
+  const snapshot: SiteSnapshot | null =
+    urlscanSnapshot || microlink || geo || tlsInfo
+      ? {
+          uuid: urlscanSnapshot?.uuid ?? "",
+          snapshotSource: urlscanSnapshot?.screenshotUrl
+            ? "urlscan.io"
+            : microlink?.screenshotUrl
+              ? "microlink.io"
+              : null,
+          screenshotUrl: urlscanSnapshot?.screenshotUrl ?? microlink?.screenshotUrl ?? null,
+          reportUrl: urlscanSnapshot?.reportUrl ?? null,
+          scannedAt: urlscanSnapshot?.scannedAt ?? (microlink ? fetchedAt : null),
+          title: urlscanSnapshot?.title ?? microlink?.title ?? null,
+          description: urlscanSnapshot?.description ?? microlink?.description ?? null,
+          finalUrl: urlscanSnapshot?.finalUrl ?? microlink?.finalUrl ?? null,
+          httpStatus: urlscanSnapshot?.httpStatus ?? null,
+          ip: urlscanSnapshot?.ip ?? primaryIp,
+          country: urlscanSnapshot?.country ?? geo?.country ?? null,
+          city: urlscanSnapshot?.city ?? geo?.city ?? null,
+          asnName: urlscanSnapshot?.asnName ?? geo?.asnName ?? null,
+          tlsIssuer: urlscanSnapshot?.tlsIssuer ?? tlsInfo?.issuer ?? null,
+          tlsValidDays: urlscanSnapshot?.tlsValidDays ?? tlsInfo?.validDays ?? null,
+          tlsAgeDays: urlscanSnapshot?.tlsAgeDays ?? tlsInfo?.ageDays ?? null,
+          tlsAuthorized: urlscanSnapshot?.tlsAuthorized ?? tlsInfo?.authorized ?? null,
+          domainAgeDays: urlscanSnapshot?.domainAgeDays ?? null,
+          umbrellaRank: urlscanSnapshot?.umbrellaRank ?? null,
+          requests: urlscanSnapshot?.requests ?? null,
+          uniqueIps: urlscanSnapshot?.uniqueIps ?? null,
+          uniqueCountries: urlscanSnapshot?.uniqueCountries ?? null,
+          dataLengthBytes: urlscanSnapshot?.dataLengthBytes ?? null,
+          flaggedLabels: urlscanSnapshot?.flaggedLabels ?? [],
+        }
+      : null;
 
   const extraSignals: Signal[] = [];
   const sources: string[] = [];
@@ -1244,17 +1585,28 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
     }
   }
 
+  if (urlscanSnapshot) sources.push("urlscan.io");
+  if (microlink?.screenshotUrl || microlink?.title || microlink?.description) {
+    sources.push("microlink.io");
+  }
+  if (geo) sources.push("ipwho.is");
+  if (tlsInfo) sources.push("live TLS");
+
   if (snapshot) {
-    sources.push("urlscan.io");
     const parts: string[] = [];
     if (snapshot.title) parts.push(`Title: "${snapshot.title}"`);
     if (snapshot.domainAgeDays !== null) parts.push(`Domain age: ${snapshot.domainAgeDays} days`);
-    if (snapshot.tlsIssuer) parts.push(`TLS: ${snapshot.tlsIssuer}`);
+    if (snapshot.tlsIssuer) {
+      const trustSuffix =
+        snapshot.tlsAuthorized === false ? " (untrusted)" : "";
+      parts.push(`TLS: ${snapshot.tlsIssuer}${trustSuffix}`);
+    }
     if (snapshot.asnName) parts.push(`Host: ${snapshot.asnName}`);
-    if (snapshot.country) parts.push(`Country: ${snapshot.country}`);
+    const location = [snapshot.city, snapshot.country].filter(Boolean).join(", ");
+    if (location) parts.push(`Location: ${location}`);
     if (parts.length > 0) {
       extraSignals.push({
-        label: "Public scan profile",
+        label: urlscanSnapshot ? "Public scan profile" : "Live domain profile",
         detail: parts.join(" · "),
         weight: 0,
       });
@@ -1263,6 +1615,13 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
       extraSignals.push({
         label: "Newly registered domain",
         detail: `This domain is only ${snapshot.domainAgeDays} days old — newly registered sites carry higher phishing risk.`,
+        weight: 20,
+      });
+    }
+    if (tlsInfo && !tlsInfo.authorized) {
+      extraSignals.push({
+        label: "Untrusted TLS certificate",
+        detail: `The TLS certificate presented by ${host} failed standard trust verification.`,
         weight: 20,
       });
     }
@@ -1299,6 +1658,15 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
     }
   }
 
+  const note =
+    snapshot?.snapshotSource === "urlscan.io"
+      ? "Preview shows an isolated sandbox snapshot from urlscan.io so your browser never connects directly to untrusted or banking sites."
+      : snapshot?.snapshotSource === "microlink.io"
+        ? "No cached urlscan.io snapshot existed yet, so TraceVoid fetched a live remote screenshot from Microlink alongside public-IP geo/ASN and TLS certificate details — your browser never connects directly to the site."
+        : !domainResolves
+          ? "This domain does not resolve in live DNS (it may be inactive, misspelled, or already taken down), so no live screenshot was captured."
+          : "No cached sandbox screenshot or live snapshot was available right now. Check the Security Data and Sources tabs for live DNS, TLS, and report links.";
+
   return {
     kind: "site",
     target: host,
@@ -1306,12 +1674,11 @@ export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<S
     check: recalculate(baseCheck, extraSignals, sources, confirmHit),
     snapshot,
     dns,
+    subdomains,
     openPhishMatch,
     exposure: null,
     references: buildSiteReferences(host, snapshot?.reportUrl ?? null),
-    note: snapshot
-      ? "Preview shows an isolated sandbox snapshot from urlscan.io so your browser never connects directly to untrusted or banking sites."
-      : "No cached sandbox screenshot was found on urlscan.io yet. Use the safe report links in the Sources tab to inspect or submit a scan.",
+    note,
     fetchedAt,
   };
 }
