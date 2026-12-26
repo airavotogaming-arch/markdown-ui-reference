@@ -19,6 +19,12 @@ type Store = {
   stop: () => void;
   incidentStatus: Record<string, IncidentStatus>;
   setIncidentStatus: (id: string, s: IncidentStatus) => void;
+  previewOpen: boolean;
+  previewTarget: string | null;
+  previewCheck: Check | null;
+  openPreview: (target: string, check?: Check | null) => void;
+  setPreviewOpen: (open: boolean) => void;
+  closePreview: () => void;
 };
 
 const Ctx = createContext<Store | null>(null);
@@ -32,9 +38,24 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [incidentStatus, setStatuses] = useState<Record<string, IncidentStatus>>(() =>
     Object.fromEntries(buildDemoIncidents().map((i) => [i.id, "New" as IncidentStatus])),
   );
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewTarget, setPreviewTarget] = useState<string | null>(null);
+  const [previewCheck, setPreviewCheck] = useState<Check | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+
+  const openPreview = useCallback((target: string, check: Check | null = null) => {
+    const clean = target.trim();
+    if (!clean) return;
+    setPreviewTarget(clean);
+    setPreviewCheck(check);
+    setPreviewOpen(true);
+  }, []);
+
+  const closePreview = useCallback(() => {
+    setPreviewOpen(false);
+  }, []);
 
   const patchMessage = useCallback((threadId: string, messageId: string, patch: (m: ChatMessage) => ChatMessage) => {
     setThreads((all) =>
@@ -97,8 +118,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             for (const raw of lines) {
               if (!raw) continue;
               const line = JSON.parse(raw) as ChatStreamLine;
-              if (line.type === "checks") patchMessage(threadId, reply.id, (m) => ({ ...m, checks: line.checks }));
-              else if (line.type === "delta") {
+              if (line.type === "checks") {
+                patchMessage(threadId, reply.id, (m) => ({ ...m, checks: line.checks }));
+                const previewable = line.checks.find((c) => c.kind === "link" || c.kind === "exposure");
+                if (previewable) {
+                  setPreviewTarget(previewable.target);
+                  setPreviewCheck(previewable);
+                  if (typeof window !== "undefined" && window.innerWidth >= 1024) {
+                    setPreviewOpen(true);
+                  }
+                }
+              } else if (line.type === "delta") {
                 setStatus("streaming");
                 patchMessage(threadId, reply.id, (m) => ({ ...m, text: m.text + line.text }));
               } else if (line.type === "error") {
@@ -143,8 +173,27 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       stop,
       incidentStatus,
       setIncidentStatus: (id, s) => setStatuses((prev) => ({ ...prev, [id]: s })),
+      previewOpen,
+      previewTarget,
+      previewCheck,
+      openPreview,
+      setPreviewOpen,
+      closePreview,
     }),
-    [mode, threads, activeId, status, send, stop, incidentStatus],
+    [
+      mode,
+      threads,
+      activeId,
+      status,
+      send,
+      stop,
+      incidentStatus,
+      previewOpen,
+      previewTarget,
+      previewCheck,
+      openPreview,
+      closePreview,
+    ],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

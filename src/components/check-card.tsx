@@ -1,5 +1,6 @@
-import { Link2, MailWarning, UserSearch } from "lucide-react";
+import { Link2, MailWarning, PanelRight, UserSearch } from "lucide-react";
 import { Tool, ToolContent, ToolHeader } from "@/components/ai-elements/tool";
+import { useChat } from "@/lib/chat-store";
 import type { Check } from "@/lib/detection";
 import { DemoTag, RiskBadge } from "./risk";
 
@@ -51,12 +52,27 @@ export function CheckDetails({ check }: { check: Check }) {
 /** A rule-based check shown inside an assistant message, collapsed by default. */
 export function CheckCard({ check }: { check: Check }) {
   const Icon = icons[check.kind];
+  const { openPreview } = useChat();
+  const canPreview = check.kind === "link" || check.kind === "exposure";
+
   return (
     <Tool defaultOpen={false} className="mb-0 rounded-xl bg-surface">
       <div className="flex items-center gap-2 px-3 pt-3 text-xs text-muted-foreground">
-        <Icon className="size-3.5 text-primary" />
+        <Icon className="size-3.5 shrink-0 text-primary" />
         <span className="min-w-0 truncate">{check.target}</span>
-        <RiskBadge level={check.level} score={check.score} className="ml-auto" />
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {canPreview && (
+            <button
+              type="button"
+              onClick={() => openPreview(check.target, check)}
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-background/60 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:border-primary/60 hover:text-primary"
+            >
+              <PanelRight className="size-3" />
+              Preview
+            </button>
+          )}
+          <RiskBadge level={check.level} score={check.score} />
+        </div>
       </div>
       <ToolHeader type="dynamic-tool" toolName={check.kind} title={check.title} state="output-available" className="pt-2" />
       <ToolContent className="border-t pt-3">

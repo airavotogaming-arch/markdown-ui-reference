@@ -12,6 +12,8 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { PanelRight } from "lucide-react";
+import { SitePreviewPanel } from "@/components/site-preview-panel";
 import { AppSidebar } from "@/components/app-sidebar";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { Toaster } from "@/components/ui/sonner";
@@ -134,15 +136,20 @@ function RootComponent() {
           <div className="flex h-dvh w-full overflow-hidden bg-background font-sans">
             <AppSidebar />
             <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-              <div aria-hidden className="beam pointer-events-none absolute -top-10 right-0 h-[520px] w-[680px]" />
+              <div
+                aria-hidden
+                className="beam pointer-events-none absolute -top-12 -right-8 h-[clamp(300px,55vh,560px)] w-[clamp(280px,58vw,740px)]"
+              />
               <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 px-3">
                 <SidebarTrigger aria-label="Toggle menu" />
                 <ModeLabel />
+                <PreviewToggle />
               </header>
               <div className="relative z-10 flex min-h-0 flex-1 flex-col">
                 <Outlet />
               </div>
             </main>
+            <SitePreviewPanel />
           </div>
           <Toaster />
         </SidebarProvider>
@@ -157,5 +164,20 @@ function ModeLabel() {
     <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
       {mode === "business" ? "Business mode" : "Personal mode"}
     </span>
+  );
+}
+
+function PreviewToggle() {
+  const { previewOpen, setPreviewOpen } = useChat();
+  return (
+    <button
+      type="button"
+      onClick={() => setPreviewOpen(!previewOpen)}
+      aria-pressed={previewOpen}
+      className="ml-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-background/50 px-2.5 py-1 text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+    >
+      <PanelRight className="size-3.5 text-primary" />
+      <span className="hidden sm:inline">Site Preview</span>
+    </button>
   );
 }

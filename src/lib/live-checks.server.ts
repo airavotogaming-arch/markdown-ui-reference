@@ -1,15 +1,23 @@
 // Server-only live checks using free-tier public sources (zero API key required):
-// - Live DNS (A/AAAA + MX/SPF/DMARC)
+// - Live DNS (A/AAAA/NS + MX/SPF/DMARC)
 // - XposedOrNot Breach Analytics (public data breaches, exposed data types, password risk, pastes)
 // - OpenPhish community feed (active phishing URLs/hosts, cached 15 minutes in memory)
-// - urlscan.io public scan index (domain age, TLS issuer, hosting ASN, country)
+// - urlscan.io public scan index (sandboxed screenshots, domain age, TLS issuer, hosting ASN, country)
 // Plus optional free-tier API keys: VIRUSTOTAL_API_KEY, GOOGLE_SAFE_BROWSING_API_KEY.
 // Optional paid key if supplied later: HIBP_API_KEY.
 //
 // Pure rule-based verdicts remain in src/lib/detection.ts. This module never fetches
-// user-supplied URLs directly, avoiding SSRF.
-import { resolve4, resolve6, resolveMx, resolveTxt } from "node:dns/promises";
-import { riskLevel, type Check, type Signal } from "./detection";
+// user-supplied URLs or .onion sites directly, avoiding SSRF and unsafe content loading.
+import { resolve4, resolve6, resolveMx, resolveNs, resolveTxt } from "node:dns/promises";
+import { analyzeUrl, checkExposure, riskLevel, type Check, type Mode, type Signal } from "./detection";
+import type {
+  BreachDetailItem,
+  DnsProfile,
+  EmailExposureProfile,
+  SafeReferenceLink,
+  SitePreviewData,
+  SiteSnapshot,
+} from "./preview-protocol";
 
 const DNS_TIMEOUT_MS = 2500;
 const API_TIMEOUT_MS = 4500;
@@ -27,14 +35,19 @@ const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".arpa", ".h
 const HOSTNAME_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isSafePublicHostname(host: string): boolean {
   const clean = host.trim().toLowerCase().replace(/\.$/, "");
   if (!HOSTNAME_RE.test(clean)) return false;
-  if (clean === "localhost") return false;
+  if (clean === "localhost" || clean.endsWith(".onion")) return false;
   if (BLOCKED_HOST_SUFFIXES.some((s) => clean.endsWith(s))) return false;
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean)) return false;
   return true;
+}
+
+function isOnionHost(host: string): boolean {
+  return host.trim().toLowerCase().replace(/\.$/, "").endsWith(".onion");
 }
 
 function isSafeEmail(email: string): boolean {
@@ -42,6 +55,24 @@ function isSafeEmail(email: string): boolean {
   if (clean.length > 254 || !EMAIL_RE.test(clean)) return false;
   const domain = clean.split("@")[1] ?? "";
   return isSafePublicHostname(domain);
+}
+
+function isSafeScreenshotUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "urlscan.io" &&
+      parsed.pathname.startsWith("/screenshots/") &&
+      parsed.pathname.endsWith(".png")
+    ) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
@@ -135,6 +166,35 @@ async function checkMailDomainDns(domain: string): Promise<{
   };
 }
 
+async function fetchFullDnsProfile(host: string): Promise<DnsProfile | null> {
+  if (!isSafePublicHostname(host)) return null;
+  const [v4, v6, ns, mx, txt, dmarcTxt] = await Promise.all([
+    withTimeout(resolve4(host), DNS_TIMEOUT_MS),
+    withTimeout(resolve6(host), DNS_TIMEOUT_MS),
+    withTimeout(resolveNs(host), DNS_TIMEOUT_MS),
+    withTimeout(resolveMx(host), DNS_TIMEOUT_MS),
+    withTimeout(resolveTxt(host), DNS_TIMEOUT_MS),
+    withTimeout(resolveTxt(`_dmarc.${host}`), DNS_TIMEOUT_MS),
+  ]);
+
+  return {
+    ipv4: (v4 ?? []).slice(0, 6),
+    ipv6: (v6 ?? []).slice(0, 4),
+    nameservers: (ns ?? []).slice(0, 6),
+    mx: (mx ?? [])
+      .slice()
+      .sort((a, b) => a.priority - b.priority)
+      .map((m) => m.exchange)
+      .slice(0, 6),
+    hasSpf: txt
+      ? txt.some((parts) => parts.join("").toLowerCase().includes("v=spf1"))
+      : null,
+    hasDmarc: dmarcTxt
+      ? dmarcTxt.some((parts) => parts.join("").toLowerCase().includes("v=dmarc1"))
+      : null,
+  };
+}
+
 // --- OpenPhish community feed (free, no key, cached 15 min) ---
 let openPhishCache: { expiresAt: number; hosts: Set<string> } | null = null;
 let openPhishInFlight: Promise<Set<string> | null> | null = null;
@@ -188,11 +248,27 @@ async function checkOpenPhish(host: string): Promise<boolean | null> {
 // --- urlscan.io public scan search (free, no key) ---
 type UrlscanResponse = {
   results?: Array<{
+    task?: {
+      uuid?: string;
+      time?: string;
+    };
+    screenshot?: string;
+    stats?: {
+      requests?: number;
+      uniqIPs?: number;
+      uniqCountries?: number;
+      dataLength?: number;
+    };
     page?: {
       title?: string;
+      url?: string;
+      status?: string | number;
+      ip?: string;
       country?: string;
       asnname?: string;
       tlsIssuer?: string;
+      tlsValidDays?: number;
+      tlsAgeDays?: number;
       domainAgeDays?: number;
       apexDomainAgeDays?: number;
       umbrellaRank?: number;
@@ -201,17 +277,7 @@ type UrlscanResponse = {
   }>;
 };
 
-type UrlscanSummary = {
-  title?: string;
-  country?: string;
-  asnname?: string;
-  tlsIssuer?: string;
-  domainAgeDays?: number;
-  umbrellaRank?: number;
-  flaggedLabels: string[];
-};
-
-async function checkUrlscan(host: string): Promise<UrlscanSummary | null> {
+async function checkUrlscan(host: string): Promise<SiteSnapshot | null> {
   if (!isSafePublicHostname(host)) return null;
   try {
     const query = encodeURIComponent(`domain:${host}`);
@@ -222,7 +288,17 @@ async function checkUrlscan(host: string): Promise<UrlscanSummary | null> {
     const data = (await res.json()) as UrlscanResponse;
     const first = data.results?.[0];
     if (!first?.page) return null;
+
     const p = first.page;
+    const uuid =
+      typeof first.task?.uuid === "string" && UUID_RE.test(first.task.uuid)
+        ? first.task.uuid
+        : "";
+    const screenshotUrl =
+      isSafeScreenshotUrl(first.screenshot) ??
+      (uuid ? `https://urlscan.io/screenshots/${uuid}.png` : null);
+    const reportUrl = uuid ? `https://urlscan.io/result/${uuid}/` : null;
+
     const allLabels = (data.results ?? []).flatMap((r) =>
       Array.isArray(r.labels) ? r.labels : [],
     );
@@ -231,20 +307,44 @@ async function checkUrlscan(host: string): Promise<UrlscanSummary | null> {
         allLabels.filter((l) => /phish|malicious|scam|malware|suspicious/i.test(l)),
       ),
     ];
+
     const age =
       typeof p.domainAgeDays === "number"
         ? p.domainAgeDays
         : typeof p.apexDomainAgeDays === "number"
           ? p.apexDomainAgeDays
-          : undefined;
+          : null;
+
+    const safeFinalUrl =
+      typeof p.url === "string" && /^https?:\/\//i.test(p.url) ? p.url.slice(0, 300) : null;
 
     return {
-      ...(typeof p.title === "string" && p.title.trim() ? { title: p.title.trim().slice(0, 80) } : {}),
-      ...(typeof p.country === "string" && p.country.trim() ? { country: p.country.trim() } : {}),
-      ...(typeof p.asnname === "string" && p.asnname.trim() ? { asnname: p.asnname.trim().slice(0, 80) } : {}),
-      ...(typeof p.tlsIssuer === "string" && p.tlsIssuer.trim() ? { tlsIssuer: p.tlsIssuer.trim().slice(0, 60) } : {}),
-      ...(age !== undefined ? { domainAgeDays: age } : {}),
-      ...(typeof p.umbrellaRank === "number" ? { umbrellaRank: p.umbrellaRank } : {}),
+      uuid,
+      screenshotUrl,
+      reportUrl,
+      scannedAt: typeof first.task?.time === "string" ? first.task.time : null,
+      title: typeof p.title === "string" && p.title.trim() ? p.title.trim().slice(0, 120) : null,
+      finalUrl: safeFinalUrl,
+      httpStatus:
+        p.status !== undefined && p.status !== null ? String(p.status).slice(0, 10) : null,
+      ip: typeof p.ip === "string" ? p.ip.slice(0, 64) : null,
+      country: typeof p.country === "string" && p.country.trim() ? p.country.trim() : null,
+      asnName:
+        typeof p.asnname === "string" && p.asnname.trim() ? p.asnname.trim().slice(0, 100) : null,
+      tlsIssuer:
+        typeof p.tlsIssuer === "string" && p.tlsIssuer.trim()
+          ? p.tlsIssuer.trim().slice(0, 80)
+          : null,
+      tlsValidDays: typeof p.tlsValidDays === "number" ? p.tlsValidDays : null,
+      tlsAgeDays: typeof p.tlsAgeDays === "number" ? p.tlsAgeDays : null,
+      domainAgeDays: age,
+      umbrellaRank: typeof p.umbrellaRank === "number" ? p.umbrellaRank : null,
+      requests: typeof first.stats?.requests === "number" ? first.stats.requests : null,
+      uniqueIps: typeof first.stats?.uniqIPs === "number" ? first.stats.uniqIPs : null,
+      uniqueCountries:
+        typeof first.stats?.uniqCountries === "number" ? first.stats.uniqCountries : null,
+      dataLengthBytes:
+        typeof first.stats?.dataLength === "number" ? first.stats.dataLength : null,
       flaggedLabels,
     };
   } catch {
@@ -257,12 +357,13 @@ type BreachCheckResult = {
   source: string;
   status: "hit" | "clean" | "unavailable";
   breaches: string[];
+  breachDetails: BreachDetailItem[];
   exposedDataTypes: string[];
   plainTextCount: number;
   easyToCrackCount: number;
+  strongHashCount: number;
   pasteCount: number;
   latestYear: string | undefined;
-  providerRiskScore: number | undefined;
 };
 
 type XposedAnalyticsResponse = {
@@ -270,66 +371,49 @@ type XposedAnalyticsResponse = {
   ExposedBreaches?: {
     breaches_details?: Array<{
       breach?: string;
+      domain?: string;
+      industry?: string;
+      verified?: string;
       xposed_data?: string;
       xposed_date?: string;
+      xposed_records?: number;
     }>;
   } | null;
   BreachMetrics?: {
     passwords_strength?: Array<{
       PlainText?: number;
       EasyToCrack?: number;
-    }>;
-    risk?: Array<{
-      risk_score?: number;
+      StrongHash?: number;
     }>;
   } | null;
   PastesSummary?: { cnt?: number } | null;
 };
+
+function emptyBreachResult(source: string, status: BreachCheckResult["status"]): BreachCheckResult {
+  return {
+    source,
+    status,
+    breaches: [],
+    breachDetails: [],
+    exposedDataTypes: [],
+    plainTextCount: 0,
+    easyToCrackCount: 0,
+    strongHashCount: 0,
+    pasteCount: 0,
+    latestYear: undefined,
+  };
+}
 
 async function checkXposedOrNotSimple(email: string): Promise<BreachCheckResult> {
   try {
     const res = await fetchWithTimeout(`${XPOSEDORNOT_SIMPLE_URL}${encodeURIComponent(email)}`, {
       headers: { Accept: "application/json", "User-Agent": "CyberSathi-AI" },
     });
-    if (res.status === 404) {
-      return {
-        source: "XposedOrNot",
-        status: "clean",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
-    }
-    if (!res.ok) {
-      return {
-        source: "XposedOrNot",
-        status: "unavailable",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
-    }
+    if (res.status === 404) return emptyBreachResult("XposedOrNot", "clean");
+    if (!res.ok) return emptyBreachResult("XposedOrNot", "unavailable");
     const data = (await res.json()) as { breaches?: string[][] | string[]; Error?: string };
     if (typeof data.Error === "string" && data.Error.toLowerCase().includes("not found")) {
-      return {
-        source: "XposedOrNot",
-        status: "clean",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
+      return emptyBreachResult("XposedOrNot", "clean");
     }
     const raw = data.breaches;
     const flattened = Array.isArray(raw)
@@ -338,29 +422,22 @@ async function checkXposedOrNotSimple(email: string): Promise<BreachCheckResult>
           .filter((v): v is string => typeof v === "string" && v.length > 0)
       : [];
     const unique = [...new Set(flattened)];
+    if (unique.length === 0) return emptyBreachResult("XposedOrNot", "clean");
     return {
-      source: "XposedOrNot",
-      status: unique.length > 0 ? "hit" : "clean",
+      ...emptyBreachResult("XposedOrNot", "hit"),
       breaches: unique,
-      exposedDataTypes: [],
-      plainTextCount: 0,
-      easyToCrackCount: 0,
-      pasteCount: 0,
-      latestYear: undefined,
-      providerRiskScore: undefined,
+      breachDetails: unique.slice(0, 30).map((name) => ({
+        name,
+        domain: null,
+        year: null,
+        industry: null,
+        verified: true,
+        dataTypes: [],
+        recordsCount: null,
+      })),
     };
   } catch {
-    return {
-      source: "XposedOrNot",
-      status: "unavailable",
-      breaches: [],
-      exposedDataTypes: [],
-      plainTextCount: 0,
-      easyToCrackCount: 0,
-      pasteCount: 0,
-      latestYear: undefined,
-      providerRiskScore: undefined,
-    };
+    return emptyBreachResult("XposedOrNot", "unavailable");
   }
 }
 
@@ -370,24 +447,11 @@ async function checkXposedOrNotAnalytics(email: string): Promise<BreachCheckResu
       `${XPOSEDORNOT_ANALYTICS_URL}${encodeURIComponent(email)}`,
       { headers: { Accept: "application/json", "User-Agent": "CyberSathi-AI" } },
     );
-    if (res.status === 404) {
-      return {
-        source: "XposedOrNot",
-        status: "clean",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
-    }
-    if (!res.ok) {
-      return checkXposedOrNotSimple(email);
-    }
+    if (res.status === 404) return emptyBreachResult("XposedOrNot", "clean");
+    if (!res.ok) return checkXposedOrNotSimple(email);
+
     const data = (await res.json()) as XposedAnalyticsResponse;
-    const details = data.ExposedBreaches?.breaches_details ?? [];
+    const rawDetails = data.ExposedBreaches?.breaches_details ?? [];
     const siteList =
       typeof data.BreachesSummary?.site === "string" && data.BreachesSummary.site.trim()
         ? data.BreachesSummary.site
@@ -397,7 +461,7 @@ async function checkXposedOrNotAnalytics(email: string): Promise<BreachCheckResu
         : [];
     const breaches = [
       ...new Set([
-        ...details.map((d) => d.breach?.trim() ?? "").filter(Boolean),
+        ...rawDetails.map((d) => d.breach?.trim() ?? "").filter(Boolean),
         ...siteList,
       ]),
     ];
@@ -405,46 +469,68 @@ async function checkXposedOrNotAnalytics(email: string): Promise<BreachCheckResu
       typeof data.PastesSummary?.cnt === "number" ? data.PastesSummary.cnt : 0;
 
     if (breaches.length === 0 && pasteCount === 0) {
-      return {
-        source: "XposedOrNot",
-        status: "clean",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
+      return emptyBreachResult("XposedOrNot", "clean");
     }
 
     const dataTypeSet = new Set<string>();
     let latestYear: string | undefined;
-    for (const d of details) {
-      if (typeof d.xposed_data === "string") {
-        for (const t of d.xposed_data.split(";")) {
-          const clean = t.trim();
-          if (clean) dataTypeSet.add(clean);
-        }
-      }
-      if (typeof d.xposed_date === "string" && /^\d{4}$/.test(d.xposed_date.trim())) {
-        const y = d.xposed_date.trim();
-        if (!latestYear || y > latestYear) latestYear = y;
+    const breachDetails: BreachDetailItem[] = [];
+
+    for (const d of rawDetails.slice(0, 40)) {
+      const name = d.breach?.trim();
+      if (!name) continue;
+      const types =
+        typeof d.xposed_data === "string"
+          ? d.xposed_data
+              .split(";")
+              .map((t) => t.trim())
+              .filter(Boolean)
+          : [];
+      for (const t of types) dataTypeSet.add(t);
+      const year =
+        typeof d.xposed_date === "string" && /^\d{4}$/.test(d.xposed_date.trim())
+          ? d.xposed_date.trim()
+          : null;
+      if (year && (!latestYear || year > latestYear)) latestYear = year;
+
+      breachDetails.push({
+        name,
+        domain: typeof d.domain === "string" && d.domain.trim() ? d.domain.trim() : null,
+        year,
+        industry:
+          typeof d.industry === "string" && d.industry.trim() ? d.industry.trim() : null,
+        verified: typeof d.verified === "string" ? d.verified.toLowerCase() === "yes" : true,
+        dataTypes: types.slice(0, 8),
+        recordsCount: typeof d.xposed_records === "number" ? d.xposed_records : null,
+      });
+    }
+
+    if (breachDetails.length === 0 && breaches.length > 0) {
+      for (const name of breaches.slice(0, 30)) {
+        breachDetails.push({
+          name,
+          domain: null,
+          year: null,
+          industry: null,
+          verified: true,
+          dataTypes: [],
+          recordsCount: null,
+        });
       }
     }
-    const pw = data.BreachMetrics?.passwords_strength?.[0];
-    const riskScore = data.BreachMetrics?.risk?.[0]?.risk_score;
 
+    const pw = data.BreachMetrics?.passwords_strength?.[0];
     return {
       source: "XposedOrNot",
       status: "hit",
       breaches,
+      breachDetails,
       exposedDataTypes: [...dataTypeSet],
       plainTextCount: typeof pw?.PlainText === "number" ? pw.PlainText : 0,
       easyToCrackCount: typeof pw?.EasyToCrack === "number" ? pw.EasyToCrack : 0,
+      strongHashCount: typeof pw?.StrongHash === "number" ? pw.StrongHash : 0,
       pasteCount,
       latestYear,
-      providerRiskScore: typeof riskScore === "number" ? riskScore : undefined,
     };
   } catch {
     return checkXposedOrNotSimple(email);
@@ -465,59 +551,29 @@ async function checkHaveIBeenPwned(email: string, apiKey: string): Promise<Breac
         },
       },
     );
-    if (res.status === 404) {
-      return {
-        source: "Have I Been Pwned",
-        status: "clean",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
-    }
-    if (!res.ok) {
-      return {
-        source: "Have I Been Pwned",
-        status: "unavailable",
-        breaches: [],
-        exposedDataTypes: [],
-        plainTextCount: 0,
-        easyToCrackCount: 0,
-        pasteCount: 0,
-        latestYear: undefined,
-        providerRiskScore: undefined,
-      };
-    }
+    if (res.status === 404) return emptyBreachResult("Have I Been Pwned", "clean");
+    if (!res.ok) return emptyBreachResult("Have I Been Pwned", "unavailable");
     const data = (await res.json()) as HibpBreach[];
     const names = Array.isArray(data)
       ? data.map((b) => b.Name).filter((n): n is string => typeof n === "string" && n.length > 0)
       : [];
+    const unique = [...new Set(names)];
+    if (unique.length === 0) return emptyBreachResult("Have I Been Pwned", "clean");
     return {
-      source: "Have I Been Pwned",
-      status: names.length > 0 ? "hit" : "clean",
-      breaches: [...new Set(names)],
-      exposedDataTypes: [],
-      plainTextCount: 0,
-      easyToCrackCount: 0,
-      pasteCount: 0,
-      latestYear: undefined,
-      providerRiskScore: undefined,
+      ...emptyBreachResult("Have I Been Pwned", "hit"),
+      breaches: unique,
+      breachDetails: unique.slice(0, 30).map((name) => ({
+        name,
+        domain: null,
+        year: null,
+        industry: null,
+        verified: true,
+        dataTypes: [],
+        recordsCount: null,
+      })),
     };
   } catch {
-    return {
-      source: "Have I Been Pwned",
-      status: "unavailable",
-      breaches: [],
-      exposedDataTypes: [],
-      plainTextCount: 0,
-      easyToCrackCount: 0,
-      pasteCount: 0,
-      latestYear: undefined,
-      providerRiskScore: undefined,
-    };
+    return emptyBreachResult("Have I Been Pwned", "unavailable");
   }
 }
 
@@ -641,6 +697,242 @@ function formatList(items: string[], max = 12): string {
   return remaining > 0 ? `${shown.join(", ")}, and ${remaining} more` : shown.join(", ");
 }
 
+function buildSiteReferences(host: string, reportUrl: string | null): SafeReferenceLink[] {
+  const encodedHost = encodeURIComponent(host);
+  return [
+    {
+      label: reportUrl ? "urlscan.io Full Scan Report" : "Search urlscan.io",
+      description: "Isolated sandbox screenshot, redirects, DOM, and network requests.",
+      url: reportUrl ?? `https://urlscan.io/search/#domain:${encodedHost}`,
+    },
+    {
+      label: "VirusTotal Domain Report",
+      description: "Multi-engine malware and phishing vendor reputation.",
+      url: `https://www.virustotal.com/gui/domain/${encodedHost}`,
+    },
+    {
+      label: "Google Transparency Report",
+      description: "Check Google Safe Browsing status for this domain.",
+      url: `https://transparencyreport.google.com/safe-browsing/search?url=${encodeURIComponent(`https://${host}`)}`,
+    },
+    {
+      label: "XposedOrNot Domain & Breach Hub",
+      description: "Public data breach disclosures and password exposure analytics.",
+      url: "https://xposedornot.com/",
+    },
+    {
+      label: "National Cyber Crime Portal (India)",
+      description: "Report phishing sites, banking fraud, or suspicious links.",
+      url: "https://cybercrime.gov.in/",
+    },
+  ];
+}
+
+function buildEmailReferences(email: string): SafeReferenceLink[] {
+  const domain = email.split("@")[1] ?? "";
+  return [
+    {
+      label: "XposedOrNot Breach Explorer",
+      description: "Detailed public breach analytics, paste dumps, and alerts.",
+      url: "https://xposedornot.com/",
+    },
+    {
+      label: "Have I Been Pwned",
+      description: "Cross-check email address against verified public breaches.",
+      url: "https://haveibeenpwned.com/",
+    },
+    ...(domain && isSafePublicHostname(domain)
+      ? [
+          {
+            label: "VirusTotal Mail Domain Check",
+            description: `Check reputation and DNS records for ${domain}.`,
+            url: `https://www.virustotal.com/gui/domain/${encodeURIComponent(domain)}`,
+          },
+        ]
+      : []),
+    {
+      label: "National Cyber Crime Portal (India)",
+      description: "Report account compromise, identity theft, or phishing.",
+      url: "https://cybercrime.gov.in/",
+    },
+  ];
+}
+
+function buildExposureCheckFromResults(
+  baseCheck: Check,
+  email: string,
+  breachResults: BreachCheckResult[],
+  mailSignal: Signal | null,
+): { check: Check; profile: EmailExposureProfile } {
+  const domain = email.split("@")[1] ?? "";
+  const checkedLiveSources = breachResults
+    .filter((r) => r.status !== "unavailable")
+    .map((r) => r.source);
+  const hits = breachResults.filter((r) => r.status === "hit");
+  const allBreaches = [...new Set(hits.flatMap((r) => r.breaches))];
+  const dataTypes = [...new Set(hits.flatMap((r) => r.exposedDataTypes))];
+  const plainTextCount = hits.reduce((n, r) => n + r.plainTextCount, 0);
+  const easyToCrackCount = hits.reduce((n, r) => n + r.easyToCrackCount, 0);
+  const strongHashCount = hits.reduce((n, r) => n + r.strongHashCount, 0);
+  const pasteCount = hits.reduce((n, r) => n + r.pasteCount, 0);
+  const latestYear =
+    hits
+      .map((r) => r.latestYear)
+      .filter((y): y is string => Boolean(y))
+      .sort()
+      .pop() ?? null;
+
+  const breachMap = new Map<string, BreachDetailItem>();
+  for (const h of hits) {
+    for (const item of h.breachDetails) {
+      if (!breachMap.has(item.name)) breachMap.set(item.name, item);
+    }
+  }
+
+  const status: EmailExposureProfile["status"] =
+    allBreaches.length > 0 || pasteCount > 0
+      ? "hit"
+      : checkedLiveSources.length > 0
+        ? "clean"
+        : "unavailable";
+
+  const profile: EmailExposureProfile = {
+    email,
+    domain,
+    sourcesChecked: checkedLiveSources,
+    status,
+    totalBreaches: allBreaches.length,
+    latestYear,
+    pasteCount,
+    plainTextCount,
+    easyToCrackCount,
+    strongHashCount,
+    exposedDataTypes: dataTypes,
+    breaches: [...breachMap.values()].sort((a, b) => (b.year ?? "").localeCompare(a.year ?? "")),
+  };
+
+  if (status === "hit") {
+    const liveSignals: Signal[] = [
+      {
+        label: "Found in known public breaches",
+        detail: `${checkedLiveSources.join(" & ")} reported ${allBreaches.length} breach${allBreaches.length === 1 ? "" : "es"}${latestYear ? ` (latest: ${latestYear})` : ""} for ${email}.`,
+        weight: 35,
+      },
+      ...(allBreaches.length >= 5
+        ? [
+            {
+              label: "Multiple breaches",
+              detail: `Appears across ${allBreaches.length} separate known breach records.`,
+              weight: 20,
+            },
+          ]
+        : []),
+      ...(plainTextCount > 0 || easyToCrackCount > 0
+        ? [
+            {
+              label: "Password exposure risk",
+              detail: `Breach analytics flag ${plainTextCount} plain-text and ${easyToCrackCount} easy-to-crack password exposure${plainTextCount + easyToCrackCount === 1 ? "" : "s"}.`,
+              weight: plainTextCount > 0 ? 25 : 15,
+            },
+          ]
+        : []),
+      ...(pasteCount > 0
+        ? [
+            {
+              label: "Appears in public pastes",
+              detail: `Found in ${pasteCount} indexed public paste dump${pasteCount === 1 ? "" : "s"}.`,
+              weight: 10,
+            },
+          ]
+        : []),
+      ...(dataTypes.length > 0
+        ? [
+            {
+              label: "Exposed data types",
+              detail: formatList(dataTypes, 10),
+              weight: 0,
+            },
+          ]
+        : []),
+      ...(allBreaches.length > 0
+        ? [
+            {
+              label: "Breaches reported",
+              detail: formatList(allBreaches, 12),
+              weight: 0,
+            },
+          ]
+        : []),
+      ...(mailSignal ? [mailSignal] : []),
+    ];
+    const score = Math.max(
+      0,
+      Math.min(100, Math.round(liveSignals.reduce((t, s) => t + s.weight, 0))),
+    );
+    return {
+      check: {
+        ...baseCheck,
+        score,
+        level: riskLevel(score),
+        evidence: "confirmed",
+        signals: liveSignals,
+        source: `${checkedLiveSources.join(" + ")}${mailSignal ? " + live mail DNS" : ""} (private dark-web forums are not scanned directly)`,
+        actions: [
+          "Change the password on affected accounts immediately and use a unique password for each.",
+          "Turn on two-step verification (2FA) wherever available.",
+          "Watch closely for phishing emails pretending to be from those services.",
+        ],
+        demo: false,
+      },
+      profile,
+    };
+  }
+
+  if (status === "clean" && baseCheck.evidence === "none") {
+    const liveSignals: Signal[] = [
+      {
+        label: "Public breach check completed",
+        detail: `No known public breach matched ${email} in ${checkedLiveSources.join(" & ")}. Private dark-web forums and unindexed leaks are not covered.`,
+        weight: 0,
+      },
+      ...(mailSignal ? [mailSignal] : []),
+    ];
+    return {
+      check: {
+        ...baseCheck,
+        score: 0,
+        level: "Low",
+        evidence: "none",
+        signals: liveSignals,
+        source: `${checkedLiveSources.join(" + ")}${mailSignal ? " + live mail DNS" : ""} (private dark-web forums are not scanned directly)`,
+        demo: false,
+      },
+      profile,
+    };
+  }
+
+  const unavailableNote: Signal[] =
+    status === "unavailable" && breachResults.length > 0 && baseCheck.evidence === "none"
+      ? [
+          {
+            label: "Public breach lookup unavailable",
+            detail: "The breach index could not be reached right now (rate limit or timeout). Please try again shortly.",
+            weight: 0,
+          },
+        ]
+      : [];
+
+  return {
+    check: recalculate(
+      baseCheck,
+      [...(mailSignal ? [mailSignal] : []), ...unavailableNote],
+      mailSignal ? ["live mail DNS"] : [],
+      false,
+    ),
+    profile,
+  };
+}
+
 /** Enriches rule-based checks with free-tier live DNS, OpenPhish, urlscan.io, XposedOrNot, and optional API keys. */
 export async function enrichChecksLive(checks: Check[]): Promise<Check[]> {
   if (checks.length === 0) return checks;
@@ -670,14 +962,13 @@ export async function enrichChecksLive(checks: Check[]): Promise<Check[]> {
         let confirmHit = false;
         const safeUrl = `https://${check.target}/`;
 
-        const [dnsResult, openPhishHit, urlscanResult, gsbResult, vtResult] =
-          await Promise.all([
-            checkDomainDns(check.target),
-            checkOpenPhish(check.target),
-            checkUrlscan(check.target),
-            gsbKey ? checkGoogleSafeBrowsing(safeUrl, gsbKey) : Promise.resolve(null),
-            vtKey ? checkVirusTotalUrl(safeUrl, vtKey) : Promise.resolve(null),
-          ]);
+        const [dnsResult, openPhishHit, snapshot, gsbResult, vtResult] = await Promise.all([
+          checkDomainDns(check.target),
+          checkOpenPhish(check.target),
+          checkUrlscan(check.target),
+          gsbKey ? checkGoogleSafeBrowsing(safeUrl, gsbKey) : Promise.resolve(null),
+          vtKey ? checkVirusTotalUrl(safeUrl, vtKey) : Promise.resolve(null),
+        ]);
 
         if (dnsResult.resolved === true) {
           sources.push("live DNS");
@@ -707,15 +998,15 @@ export async function enrichChecksLive(checks: Check[]): Promise<Check[]> {
           }
         }
 
-        if (urlscanResult) {
+        if (snapshot) {
           sources.push("urlscan.io");
           const parts: string[] = [];
-          if (urlscanResult.title) parts.push(`Title: "${urlscanResult.title}"`);
-          if (urlscanResult.domainAgeDays !== undefined)
-            parts.push(`Domain age: ${urlscanResult.domainAgeDays} days`);
-          if (urlscanResult.tlsIssuer) parts.push(`TLS: ${urlscanResult.tlsIssuer}`);
-          if (urlscanResult.asnname) parts.push(`Host: ${urlscanResult.asnname}`);
-          if (urlscanResult.country) parts.push(`Country: ${urlscanResult.country}`);
+          if (snapshot.title) parts.push(`Title: "${snapshot.title}"`);
+          if (snapshot.domainAgeDays !== null)
+            parts.push(`Domain age: ${snapshot.domainAgeDays} days`);
+          if (snapshot.tlsIssuer) parts.push(`TLS: ${snapshot.tlsIssuer}`);
+          if (snapshot.asnName) parts.push(`Host: ${snapshot.asnName}`);
+          if (snapshot.country) parts.push(`Country: ${snapshot.country}`);
           if (parts.length > 0) {
             extraSignals.push({
               label: "Public scan profile",
@@ -723,17 +1014,17 @@ export async function enrichChecksLive(checks: Check[]): Promise<Check[]> {
               weight: 0,
             });
           }
-          if (urlscanResult.domainAgeDays !== undefined && urlscanResult.domainAgeDays < 30) {
+          if (snapshot.domainAgeDays !== null && snapshot.domainAgeDays < 30) {
             extraSignals.push({
               label: "Newly registered domain",
-              detail: `This domain is only ${urlscanResult.domainAgeDays} days old — newly registered sites carry higher phishing risk.`,
+              detail: `This domain is only ${snapshot.domainAgeDays} days old — newly registered sites carry higher phishing risk.`,
               weight: 20,
             });
           }
-          if (urlscanResult.flaggedLabels.length > 0) {
+          if (snapshot.flaggedLabels.length > 0) {
             extraSignals.push({
               label: "Flagged in community scans",
-              detail: `urlscan.io labels include: ${urlscanResult.flaggedLabels.join(", ")}.`,
+              detail: `urlscan.io labels include: ${snapshot.flaggedLabels.join(", ")}.`,
               weight: 45,
             });
           }
@@ -789,133 +1080,238 @@ export async function enrichChecksLive(checks: Check[]): Promise<Check[]> {
               }
             : null;
 
-        const checkedLiveSources = breachResults
-          .filter((r) => r.status !== "unavailable")
-          .map((r) => r.source);
-        const hits = breachResults.filter((r) => r.status === "hit");
-        const allBreaches = [...new Set(hits.flatMap((r) => r.breaches))];
-        const dataTypes = [...new Set(hits.flatMap((r) => r.exposedDataTypes))];
-        const plainTextCount = hits.reduce((n, r) => n + r.plainTextCount, 0);
-        const easyToCrackCount = hits.reduce((n, r) => n + r.easyToCrackCount, 0);
-        const pasteCount = hits.reduce((n, r) => n + r.pasteCount, 0);
-        const latestYear = hits
-          .map((r) => r.latestYear)
-          .filter((y): y is string => Boolean(y))
-          .sort()
-          .pop();
-
-        if (allBreaches.length > 0 || pasteCount > 0) {
-          const liveSignals: Signal[] = [
-            {
-              label: "Found in known public breaches",
-              detail: `${checkedLiveSources.join(" & ")} reported ${allBreaches.length} breach${allBreaches.length === 1 ? "" : "es"}${latestYear ? ` (latest: ${latestYear})` : ""} for ${email}.`,
-              weight: 35,
-            },
-            ...(allBreaches.length >= 5
-              ? [
-                  {
-                    label: "Multiple breaches",
-                    detail: `Appears across ${allBreaches.length} separate known breach records.`,
-                    weight: 20,
-                  },
-                ]
-              : []),
-            ...(plainTextCount > 0 || easyToCrackCount > 0
-              ? [
-                  {
-                    label: "Password exposure risk",
-                    detail: `Breach analytics flag ${plainTextCount} plain-text and ${easyToCrackCount} easy-to-crack password exposure${plainTextCount + easyToCrackCount === 1 ? "" : "s"}.`,
-                    weight: plainTextCount > 0 ? 25 : 15,
-                  },
-                ]
-              : []),
-            ...(pasteCount > 0
-              ? [
-                  {
-                    label: "Appears in public pastes",
-                    detail: `Found in ${pasteCount} indexed public paste dump${pasteCount === 1 ? "" : "s"}.`,
-                    weight: 10,
-                  },
-                ]
-              : []),
-            ...(dataTypes.length > 0
-              ? [
-                  {
-                    label: "Exposed data types",
-                    detail: formatList(dataTypes, 10),
-                    weight: 0,
-                  },
-                ]
-              : []),
-            ...(allBreaches.length > 0
-              ? [
-                  {
-                    label: "Breaches reported",
-                    detail: formatList(allBreaches, 12),
-                    weight: 0,
-                  },
-                ]
-              : []),
-            ...(mailSignal ? [mailSignal] : []),
-          ];
-
-          const score = Math.max(
-            0,
-            Math.min(100, Math.round(liveSignals.reduce((t, s) => t + s.weight, 0))),
-          );
-
-          return {
-            ...check,
-            score,
-            level: riskLevel(score),
-            evidence: "confirmed",
-            signals: liveSignals,
-            source: `${checkedLiveSources.join(" + ")}${mailSignal ? " + live mail DNS" : ""} (private dark-web forums are not scanned directly)`,
-            actions: [
-              "Change the password on affected accounts immediately and use a unique password for each.",
-              "Turn on two-step verification (2FA) wherever available.",
-              "Watch closely for phishing emails pretending to be from those services.",
-            ],
-            demo: false,
-          };
-        }
-
-        if (checkedLiveSources.length > 0 && check.evidence === "none") {
-          const liveSignals: Signal[] = [
-            {
-              label: "Public breach check completed",
-              detail: `No known public breach matched ${email} in ${checkedLiveSources.join(" & ")}. Private dark-web forums and unindexed leaks are not covered.`,
-              weight: 0,
-            },
-            ...(mailSignal ? [mailSignal] : []),
-          ];
-          return {
-            ...check,
-            score: 0,
-            level: "Low",
-            evidence: "none",
-            signals: liveSignals,
-            source: `${checkedLiveSources.join(" + ")}${mailSignal ? " + live mail DNS" : ""} (private dark-web forums are not scanned directly)`,
-            demo: false,
-          };
-        }
-
-        const unavailableNote: Signal[] =
-          checkedLiveSources.length === 0 && breachResults.length > 0 && check.evidence === "none"
-            ? [
-                {
-                  label: "Public breach lookup unavailable",
-                  detail: "The breach index could not be reached right now (rate limit or timeout). Please try again shortly.",
-                  weight: 0,
-                },
-              ]
-            : [];
-
-        const extra = [...(mailSignal ? [mailSignal] : []), ...unavailableNote];
-        return recalculate(check, extra, mailSignal ? ["live mail DNS"] : [], false);
+        return buildExposureCheckFromResults(check, email, breachResults, mailSignal).check;
       }
 
       return check;
     }),
   );
+}
+
+/** Builds a safe right-side browser preview payload without fetching untrusted sites directly. */
+export async function fetchSitePreview(rawTarget: string, mode: Mode): Promise<SitePreviewData> {
+  const fetchedAt = new Date().toISOString();
+  const trimmed = rawTarget.trim();
+
+  // Case 1: Email address -> Live breach analytics + mail DNS inspector
+  if (isSafeEmail(trimmed)) {
+    const email = trimmed.toLowerCase();
+    const domain = email.split("@")[1] ?? "";
+    const hibpKey = process.env["HIBP_API_KEY"]?.trim();
+    const baseCheck = checkExposure(email, mode)[0]!;
+
+    const [dns, breachResults] = await Promise.all([
+      fetchFullDnsProfile(domain),
+      Promise.all([
+        checkXposedOrNotAnalytics(email),
+        hibpKey ? checkHaveIBeenPwned(email, hibpKey) : Promise.resolve(null),
+      ]).then((list) => list.filter((x): x is BreachCheckResult => x !== null)),
+    ]);
+
+    const mailSignal: Signal | null = dns
+      ? {
+          label: "Domain mail security",
+          detail: `Live DNS for ${domain}: ${[
+            dns.mx.length > 0 ? `MX active (${dns.mx.length})` : "no MX",
+            dns.hasSpf === true ? "SPF set" : dns.hasSpf === false ? "no SPF" : "SPF unknown",
+            dns.hasDmarc === true ? "DMARC set" : dns.hasDmarc === false ? "no DMARC" : "DMARC unknown",
+          ].join(", ")}.`,
+          weight: 0,
+        }
+      : null;
+
+    const { check, profile } = buildExposureCheckFromResults(
+      baseCheck,
+      email,
+      breachResults,
+      mailSignal,
+    );
+
+    return {
+      kind: "email",
+      target: email,
+      mode,
+      check,
+      snapshot: null,
+      dns,
+      openPhishMatch: null,
+      exposure: profile,
+      references: buildEmailReferences(email),
+      note: "Checked against public breach indexes and live mail DNS. Private .onion dark-web forums and unindexed stealer logs are not crawled directly.",
+      fetchedAt,
+    };
+  }
+
+  // Case 2: Extract hostname from URL or bare domain
+  let host = trimmed.toLowerCase();
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    host = new URL(withScheme).hostname.toLowerCase();
+  } catch {
+    host = trimmed.toLowerCase().split("/")[0] ?? trimmed.toLowerCase();
+  }
+
+  // Case 3: Tor .onion address -> Never connect; show safe explanation
+  if (isOnionHost(host)) {
+    return {
+      kind: "onion",
+      target: host,
+      mode,
+      check: analyzeUrl(trimmed, mode),
+      snapshot: null,
+      dns: null,
+      openPhishMatch: null,
+      exposure: null,
+      references: [
+        {
+          label: "XposedOrNot Public Breach Index",
+          description: "Safe, clear-web alternative for checking leaked email exposures.",
+          url: "https://xposedornot.com/",
+        },
+        {
+          label: "Have I Been Pwned",
+          description: "Check compromised emails across known public breaches.",
+          url: "https://haveibeenpwned.com/",
+        },
+        {
+          label: "National Cyber Crime Portal (India)",
+          description: "Report suspected dark-web leaks or cyber extortion.",
+          url: "https://cybercrime.gov.in/",
+        },
+      ],
+      note: "This is a Tor (.onion) dark-web address. For safety, CyberSathi never connects to or renders .onion sites directly from this preview browser.",
+      fetchedAt,
+    };
+  }
+
+  // Case 4: Invalid / internal / private hostname
+  if (!isSafePublicHostname(host)) {
+    return {
+      kind: "invalid",
+      target: trimmed,
+      mode,
+      check: null,
+      snapshot: null,
+      dns: null,
+      openPhishMatch: null,
+      exposure: null,
+      references: [],
+      note: "Enter a public website domain (like onlinesbi.sbi.bank.in) or an email address (like test@example.com) to inspect it safely.",
+      fetchedAt,
+    };
+  }
+
+  // Case 5: Public website domain -> Sandboxed urlscan.io snapshot + live DNS + OpenPhish + optional feeds
+  const baseCheck = analyzeUrl(trimmed, mode);
+  const gsbKey = process.env["GOOGLE_SAFE_BROWSING_API_KEY"]?.trim();
+  const vtKey = process.env["VIRUSTOTAL_API_KEY"]?.trim();
+  const safeUrl = `https://${host}/`;
+
+  const [dns, snapshot, openPhishMatch, gsbResult, vtResult] = await Promise.all([
+    fetchFullDnsProfile(host),
+    checkUrlscan(host),
+    checkOpenPhish(host),
+    gsbKey ? checkGoogleSafeBrowsing(safeUrl, gsbKey) : Promise.resolve(null),
+    vtKey ? checkVirusTotalUrl(safeUrl, vtKey) : Promise.resolve(null),
+  ]);
+
+  const extraSignals: Signal[] = [];
+  const sources: string[] = [];
+  let confirmHit = false;
+
+  if (dns) {
+    const ipCount = dns.ipv4.length + dns.ipv6.length;
+    sources.push("live DNS");
+    extraSignals.push({
+      label: ipCount > 0 ? "Domain resolves" : "Domain does not resolve",
+      detail:
+        ipCount > 0
+          ? `Live DNS found ${ipCount} active IP record${ipCount === 1 ? "" : "s"} for ${host}.`
+          : `Live DNS could not find active IP records for ${host}.`,
+      weight: 0,
+    });
+  }
+
+  if (openPhishMatch !== null) {
+    sources.push("OpenPhish");
+    if (openPhishMatch) {
+      confirmHit = true;
+      extraSignals.push({
+        label: "Listed in active phishing feed",
+        detail: `${host} currently appears in the OpenPhish community phishing feed.`,
+        weight: 75,
+      });
+    }
+  }
+
+  if (snapshot) {
+    sources.push("urlscan.io");
+    const parts: string[] = [];
+    if (snapshot.title) parts.push(`Title: "${snapshot.title}"`);
+    if (snapshot.domainAgeDays !== null) parts.push(`Domain age: ${snapshot.domainAgeDays} days`);
+    if (snapshot.tlsIssuer) parts.push(`TLS: ${snapshot.tlsIssuer}`);
+    if (snapshot.asnName) parts.push(`Host: ${snapshot.asnName}`);
+    if (snapshot.country) parts.push(`Country: ${snapshot.country}`);
+    if (parts.length > 0) {
+      extraSignals.push({
+        label: "Public scan profile",
+        detail: parts.join(" · "),
+        weight: 0,
+      });
+    }
+    if (snapshot.domainAgeDays !== null && snapshot.domainAgeDays < 30) {
+      extraSignals.push({
+        label: "Newly registered domain",
+        detail: `This domain is only ${snapshot.domainAgeDays} days old — newly registered sites carry higher phishing risk.`,
+        weight: 20,
+      });
+    }
+    if (snapshot.flaggedLabels.length > 0) {
+      extraSignals.push({
+        label: "Flagged in community scans",
+        detail: `urlscan.io labels include: ${snapshot.flaggedLabels.join(", ")}.`,
+        weight: 45,
+      });
+    }
+  }
+
+  if (gsbResult) {
+    sources.push("Google Safe Browsing");
+    if (gsbResult.hit) {
+      confirmHit = true;
+      extraSignals.push({
+        label: "Listed by Google Safe Browsing",
+        detail: `Matched threat categories: ${gsbResult.threatTypes.join(", ")}.`,
+        weight: 75,
+      });
+    }
+  }
+
+  if (vtResult) {
+    sources.push("VirusTotal");
+    if (vtResult.malicious > 0 || vtResult.suspicious > 0) {
+      confirmHit = vtResult.malicious >= 2;
+      extraSignals.push({
+        label: "Flagged by VirusTotal",
+        detail: `${vtResult.malicious} malicious and ${vtResult.suspicious} suspicious engine reports.`,
+        weight: vtResult.malicious >= 2 ? 75 : 35,
+      });
+    }
+  }
+
+  return {
+    kind: "site",
+    target: host,
+    mode,
+    check: recalculate(baseCheck, extraSignals, sources, confirmHit),
+    snapshot,
+    dns,
+    openPhishMatch,
+    exposure: null,
+    references: buildSiteReferences(host, snapshot?.reportUrl ?? null),
+    note: snapshot
+      ? "Preview shows an isolated sandbox snapshot from urlscan.io so your browser never connects directly to untrusted or banking sites."
+      : "No cached sandbox screenshot was found on urlscan.io yet. Use the safe report links in the Sources tab to inspect or submit a scan.",
+    fetchedAt,
+  };
 }

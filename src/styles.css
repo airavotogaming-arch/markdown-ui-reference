@@ -139,18 +139,58 @@
   }
 }
 
+@keyframes beam-drift {
+  0%,
+  100% {
+    transform: translate3d(0%, 0%, 0) scale(1) rotate(0deg);
+    opacity: 0.82;
+  }
+  33% {
+    transform: translate3d(-4%, 3%, 0) scale(1.08) rotate(-2deg);
+    opacity: 1;
+  }
+  66% {
+    transform: translate3d(-2%, 6%, 0) scale(0.95) rotate(2deg);
+    opacity: 0.72;
+  }
+}
+
+@keyframes pink-glow-loop {
+  0%,
+  100% {
+    box-shadow: 0 0 36px -10px color-mix(in oklab, var(--primary-glow) 48%, transparent);
+  }
+  50% {
+    box-shadow:
+      0 0 58px -8px color-mix(in oklab, var(--primary-glow) 78%, transparent),
+      0 0 22px -6px color-mix(in oklab, var(--primary) 55%, transparent);
+  }
+}
+
 @utility bg-brand {
   background-image: var(--gradient-brand);
 }
 
 @utility shadow-glow {
   box-shadow: var(--shadow-glow);
+  animation: pink-glow-loop 6s ease-in-out infinite;
 }
 
-/* Soft light beam in the top-right corner of the main area. */
+/* Soft light-pink ambient beam in the top-right corner of the main area. */
 @utility beam {
   background:
-    radial-gradient(60% 55% at 100% 0%, color-mix(in oklab, var(--primary-glow) 55%, transparent), transparent 70%),
-    radial-gradient(35% 30% at 96% 2%, color-mix(in oklab, var(--foreground) 55%, transparent), transparent 70%);
-  filter: blur(28px);
+    radial-gradient(62% 58% at 96% 4%, color-mix(in oklab, var(--primary-glow) 62%, transparent), transparent 72%),
+    radial-gradient(46% 42% at 78% 12%, color-mix(in oklab, var(--primary) 42%, transparent), transparent 70%),
+    radial-gradient(32% 28% at 94% 2%, color-mix(in oklab, var(--foreground) 50%, transparent), transparent 68%);
+  filter: blur(clamp(22px, 3vw, 38px));
+  transform-origin: 90% 8%;
+  will-change: transform, opacity;
+  animation: beam-drift 10s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beam,
+  .shadow-glow {
+    animation: none;
+  }
 }
