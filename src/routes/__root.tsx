@@ -12,6 +12,10 @@ import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { AppSidebar } from "@/components/app-sidebar";
+import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { Toaster } from "@/components/ui/sonner";
+import { ChatProvider, useChat } from "@/lib/chat-store";
 
 function NotFoundComponent() {
   return (
@@ -81,21 +85,22 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Lovable App" },
-      { name: "description", content: "Lovable Generated Project" },
-      { name: "author", content: "Lovable" },
-      { property: "og:title", content: "Lovable App" },
-      { property: "og:description", content: "Lovable Generated Project" },
+      { title: "CyberSathi AI" },
+      { name: "description", content: "One AI assistant for cybersecurity awareness, detection and response." },
+      { property: "og:title", content: "CyberSathi AI" },
+      { property: "og:description", content: "One AI assistant for cybersecurity awareness, detection and response." },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { name: "twitter:site", content: "@Lovable" },
     ],
     links: [
       {
         rel: "stylesheet",
         href: appCss,
       },
-      { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "preconnect", href: "https://fonts.googleapis.com" },
+      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
+      { rel: "stylesheet", href: "https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600&display=swap" },
     ],
   }),
   shellComponent: RootShell,
@@ -106,7 +111,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 
 function RootShell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" className="dark">
       <head>
         <HeadContent />
       </head>
@@ -124,7 +129,33 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
+      <ChatProvider>
+        <SidebarProvider>
+          <div className="flex h-dvh w-full overflow-hidden bg-background font-sans">
+            <AppSidebar />
+            <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+              <div aria-hidden className="beam pointer-events-none absolute -top-10 right-0 h-[520px] w-[680px]" />
+              <header className="relative z-10 flex h-12 shrink-0 items-center gap-2 px-3">
+                <SidebarTrigger aria-label="Toggle menu" />
+                <ModeLabel />
+              </header>
+              <div className="relative z-10 flex min-h-0 flex-1 flex-col">
+                <Outlet />
+              </div>
+            </main>
+          </div>
+          <Toaster />
+        </SidebarProvider>
+      </ChatProvider>
     </QueryClientProvider>
+  );
+}
+
+function ModeLabel() {
+  const { mode } = useChat();
+  return (
+    <span className="rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
+      {mode === "business" ? "Business mode" : "Personal mode"}
+    </span>
   );
 }

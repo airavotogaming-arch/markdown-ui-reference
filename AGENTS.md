@@ -28,3 +28,9 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+
+- Security verdicts and risk scores come from the pure rule-based engine in `src/lib/detection.ts`; the AI model only explains its results. Why: findings must be evidence-based and testable (`src/test/detection.test.ts`).
+- The chat streams through the server route `src/routes/api/chat.ts` as NDJSON (`src/lib/chat-protocol.ts`), with model calls in `src/lib/assistant.server.ts`. Why: checks and AI text arrive on one stream and keys stay on the server.
+- Chats, mode and incident status live in memory in `src/lib/chat-store.tsx`. Why: the owner chose guest-only use with no saved history.
