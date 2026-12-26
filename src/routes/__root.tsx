@@ -4,17 +4,19 @@ import {
   Link,
   createRootRouteWithContext,
   useRouter,
+  useRouterState,
   HeadContent,
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
+import { motion, MotionConfig } from "motion/react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { Activity, PanelRight } from "lucide-react";
-import { ColorPanelPopover } from "@/components/color-panel";
 import { SitePreviewPanel } from "@/components/site-preview-panel";
+import { SplashLoader } from "@/components/splash-loader";
 import { TraceBoxPanel } from "@/components/trace-box";
 import { AppSidebar } from "@/components/app-sidebar";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
@@ -156,20 +158,24 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   return (
-    <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <ChatProvider>
-        <SidebarProvider>
-          <RootLayoutContent />
-          <Toaster />
-        </SidebarProvider>
-      </ChatProvider>
-    </QueryClientProvider>
+    <MotionConfig reducedMotion="user">
+      <QueryClientProvider client={queryClient}>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <ChatProvider>
+          <SidebarProvider>
+            <RootLayoutContent />
+            <Toaster />
+            <SplashLoader />
+          </SidebarProvider>
+        </ChatProvider>
+      </QueryClientProvider>
+    </MotionConfig>
   );
 }
 
 function RootLayoutContent() {
   const { previewOpen, traceBoxOpen } = useChat();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [previewMaximized, setPreviewMaximized] = useState(false);
 
   useEffect(() => {
@@ -198,13 +204,28 @@ function RootLayoutContent() {
           <SidebarTrigger aria-label="Toggle menu" />
           <ModeLabel />
           <div className="ml-auto flex items-center gap-1.5">
-            <ColorPanelPopover />
             <TraceBoxToggle />
             <PreviewToggle />
           </div>
         </header>
-        <div className="relative z-10 flex min-h-0 flex-1 flex-col">
-          <Outlet />
+        <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
+          <motion.div
+            key={`bar-${pathname}`}
+            aria-hidden
+            initial={{ scaleX: 0, opacity: 0.9 }}
+            animate={{ scaleX: 1, opacity: 0 }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none h-[2px] w-full shrink-0 origin-left bg-gradient-to-r from-primary via-[#d8b4fe] to-primary-glow"
+          />
+          <motion.div
+            key={pathname}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <Outlet />
+          </motion.div>
         </div>
       </main>
       <SitePreviewPanel

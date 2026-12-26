@@ -1,5 +1,5 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { Activity, Building2, CircleUserRound, Clock, Info, MessageCircle, Plus, Settings, ShieldAlert, User, Wrench } from "lucide-react";
+import { Activity, Building2, CircleUserRound, Clock, Info, MessageCircle, Plug2, Plus, Settings, ShieldAlert, User, Wrench } from "lucide-react";
 import { BrandMark } from "@/components/brand-mark";
 import { Button } from "@/components/ui/button";
 import {
@@ -19,6 +19,7 @@ export function AppSidebar() {
     { to: "/", label: "Chat", icon: MessageCircle },
     { to: "/history", label: "History", icon: Clock },
     { to: "/tools", label: "Tools", icon: Wrench },
+    { to: "/plugins", label: "Plugins", icon: Plug2 },
     ...(business ? [{ to: "/incidents", label: "Incidents", icon: ShieldAlert }] : []),
     { to: "/settings", label: "Settings", icon: Settings },
     { to: "/about", label: "About", icon: Info },

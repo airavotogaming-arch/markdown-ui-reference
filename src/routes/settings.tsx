@@ -4,7 +4,6 @@ import {
   Building2,
   Download,
   Info,
-  Palette,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -12,7 +11,6 @@ import {
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
-import { ColorPanelContent } from "@/components/color-panel";
 import { PageShell } from "@/components/page-shell";
 import { DemoTag } from "@/components/risk";
 import { Button } from "@/components/ui/button";
@@ -138,23 +136,6 @@ function Settings() {
           </button>
         ))}
       </div>
-
-      {/* Appearance & Color Panel */}
-      <section className="space-y-4 rounded-2xl border border-border bg-card/60 p-5">
-        <div className="flex items-start gap-3">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
-            <Palette className="size-4" />
-          </div>
-          <div>
-            <h2 className="text-base font-medium">Appearance &amp; Color Panel</h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Switch accent themes, pick any custom hex color, change background tone, or tune the
-              ambient glow live.
-            </p>
-          </div>
-        </div>
-        <ColorPanelContent />
-      </section>
 
       {/* Assistant & Scan Preferences */}
       <section className="rounded-2xl border border-border bg-card/60 p-5">

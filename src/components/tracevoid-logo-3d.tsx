@@ -63,9 +63,11 @@ function extrudeBevel(
 export function TraceVoidLogo3D({
   size = 164,
   className,
+  nonInteractive = false,
 }: {
   size?: number;
   className?: string;
+  nonInteractive?: boolean;
 }) {
   const mountRef = useRef<HTMLDivElement>(null);
   const pointerRef = useRef({ x: 0, y: 0, inside: false });
@@ -547,6 +549,38 @@ export function TraceVoidLogo3D({
     };
   }, [size]);
 
+  const content = (
+    <>
+      {/* Subtle ambient glow behind the floating 3D crest */}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-3 rounded-full bg-[radial-gradient(circle,color-mix(in_oklab,var(--primary-glow)_42%,transparent)_0%,transparent_72%)] blur-xl transition-opacity duration-300 group-hover:opacity-100"
+      />
+      <div ref={mountRef} className="relative size-full" />
+      {!webglReady && (
+        <span className="pointer-events-none absolute inset-0 flex items-center justify-center p-3">
+          <BrandMark className="size-full drop-shadow-[0_0_24px_var(--primary-glow)]" />
+        </span>
+      )}
+    </>
+  );
+
+  if (nonInteractive) {
+    return (
+      <div
+        role="img"
+        aria-label="TraceVoid 3D emblem"
+        style={{ width: size, height: size }}
+        className={cn(
+          "group relative shrink-0 select-none rounded-full",
+          className,
+        )}
+      >
+        {content}
+      </div>
+    );
+  }
+
   return (
     <button
       type="button"
@@ -571,17 +605,7 @@ export function TraceVoidLogo3D({
         className,
       )}
     >
-      {/* Subtle ambient glow behind the floating 3D crest */}
-      <span
-        aria-hidden
-        className="pointer-events-none absolute inset-3 rounded-full bg-[radial-gradient(circle,color-mix(in_oklab,var(--primary-glow)_42%,transparent)_0%,transparent_72%)] blur-xl transition-opacity duration-300 group-hover:opacity-100"
-      />
-      <div ref={mountRef} className="relative size-full" />
-      {!webglReady && (
-        <span className="pointer-events-none absolute inset-0 flex items-center justify-center p-3">
-          <BrandMark className="size-full drop-shadow-[0_0_24px_var(--primary-glow)]" />
-        </span>
-      )}
+      {content}
     </button>
   );
 }
